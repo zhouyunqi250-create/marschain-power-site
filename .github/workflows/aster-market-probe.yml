@@ -1,0 +1,61 @@
+name: Aster public market connectivity test
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '3-58/5 * * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check official Aster ticker and depth
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import time
+          from datetime import datetime, timezone
+          from decimal import Decimal
+          from urllib.request import urlopen
+
+          now = time.time()
+          scheduled_end = datetime(2026, 12, 6, 8, tzinfo=timezone.utc).timestamp()
+          if os.environ["GITHUB_EVENT_NAME"] == "schedule" and now >= scheduled_end:
+              sys.exit("Aster test window finished")
+
+          origin = "https://sapi.asterdex.com"
+          routes = {
+              "ticker": "/api/v1/ticker/24hr?symbol=MARSUSDT",
+              "depth": "/api/v1/depth?symbol=MARSUSDT&limit=1000",
+          }
+          failed = False
+          for name, route in routes.items():
+              started = time.monotonic()
+              try:
+                  with urlopen(origin + route, timeout=10) as response:
+                      data = json.loads(response.read(262144))
+                  if name == "ticker":
+                      assert data["symbol"] == "MARSUSDT"
+                      assert Decimal(data["lastPrice"]) > 0
+                      assert Decimal(data["volume"]) >= 0 and Decimal(data["quoteVolume"]) >= 0
+                      sampled = int(data["closeTime"]) / 1000
+                  else:
+                      assert data["bids"] and data["asks"]
+                      sampled = int(data.get("T") or data["E"]) / 1000
+                  age = time.time() - sampled
+                  assert -60 <= age <= 180, f"source age {age:.1f}s"
+                  print(json.dumps({"endpoint": name, "status": "ok",
+                      "source_utc": datetime.fromtimestamp(sampled, timezone.utc).isoformat(),
+                      "received_utc": datetime.now(timezone.utc).isoformat(),
+                      "elapsed_seconds": round(time.monotonic() - started, 3)}))
+              except Exception as exc:
+                  failed = True
+                  print(f"{name}: {type(exc).__name__}: {exc}")
+          sys.exit(int(failed))
+          PY
