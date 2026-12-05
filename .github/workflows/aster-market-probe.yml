@@ -2,8 +2,6 @@ name: Aster public market connectivity test
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '3-58/5 * * * *'
 
 permissions:
   contents: read
@@ -11,11 +9,11 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 65
     steps:
-      - name: Check official Aster ticker and depth
+      - name: Collect 12 samples at five-minute intervals
         run: |
-          python3 - <<'PY'
+          python3 -u - <<'PY'
           import json
           import os
           import sys
@@ -24,18 +22,12 @@ jobs:
           from decimal import Decimal
           from urllib.request import urlopen
 
-          now = time.time()
-          scheduled_end = datetime(2026, 12, 6, 8, tzinfo=timezone.utc).timestamp()
-          if os.environ["GITHUB_EVENT_NAME"] == "schedule" and now >= scheduled_end:
-              sys.exit("Aster test window finished")
-
           origin = "https://sapi.asterdex.com"
           routes = {
               "ticker": "/api/v1/ticker/24hr?symbol=MARSUSDT",
               "depth": "/api/v1/depth?symbol=MARSUSDT&limit=1000",
           }
-          failed = False
-          for name, route in routes.items():
+          def probe(name, route):
               started = time.monotonic()
               try:
                   with urlopen(origin + route, timeout=10) as response:
@@ -50,12 +42,28 @@ jobs:
                       sampled = int(data.get("T") or data["E"]) / 1000
                   age = time.time() - sampled
                   assert -60 <= age <= 180, f"source age {age:.1f}s"
-                  print(json.dumps({"endpoint": name, "status": "ok",
+                  return {"endpoint": name, "status": "ok",
                       "source_utc": datetime.fromtimestamp(sampled, timezone.utc).isoformat(),
                       "received_utc": datetime.now(timezone.utc).isoformat(),
-                      "elapsed_seconds": round(time.monotonic() - started, 3)}))
+                      "elapsed_seconds": round(time.monotonic() - started, 3)}
               except Exception as exc:
-                  failed = True
-                  print(f"{name}: {type(exc).__name__}: {exc}")
-          sys.exit(int(failed))
+                  return {"endpoint": name, "status": "error",
+                      "error": f"{type(exc).__name__}: {exc}"}
+
+          rounds = 12
+          interval = 300
+          first = time.monotonic()
+          successful = 0
+          for index in range(rounds):
+              deadline = first + index * interval
+              time.sleep(max(0, deadline - time.monotonic()))
+              started = datetime.now(timezone.utc).isoformat()
+              results = [probe(name, route) for name, route in routes.items()]
+              successful += all(result["status"] == "ok" for result in results)
+              print(json.dumps({"sample": index + 1, "started_utc": started, "results": results}))
+
+          print(json.dumps({"successful_samples": successful, "total_samples": rounds}))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(f"Samples passing both endpoint checks: {successful}/{rounds}\n")
+          sys.exit(int(successful != rounds))
           PY
