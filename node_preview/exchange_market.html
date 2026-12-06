@@ -22,7 +22,7 @@
   }
   .exchange-market h2 { font-size: clamp(19px, 2vw, 24px); line-height: 1.25; margin: 0; color: inherit; }
   .exchange-market header p { color: var(--market-soft); font-size: 12px; margin: 0; }
-  .market-venues { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
+  .market-venues { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
   .market-venue { padding: clamp(13px, 2vw, 18px); min-width: 0; border: 1px solid var(--market-line); border-radius: 12px; background: rgba(3, 15, 25, .38); }
   .market-venue-head h3 { font-size: 15px; margin: 0; color: inherit; }
   .market-venue-head h3 a { color: inherit; text-decoration: none; }
@@ -37,8 +37,16 @@
   .market-kpis dt { font-size: 11px; color: var(--market-soft); line-height: 1.4; }
   .market-kpis dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 5px; font-size: clamp(14px, 1.65vw, 18px); font-variant-numeric: tabular-nums; font-weight: 650; margin: 3px 0 0; line-height: 1.3; }
   .market-kpis dd small { margin-left: 0; }
+  [data-market-venue="LBank"] .market-kpis dd:has(> :is([data-market-volume], [data-market-buy-depth], [data-market-sell-depth])) {
+    column-gap: 3px;
+    font-size: clamp(14px, 1.65vw, 17px);
+  }
+  [data-market-venue="LBank"] .market-kpis :is([data-market-volume], [data-market-buy-depth], [data-market-sell-depth]) + small {
+    font-size: 9px;
+  }
   .market-clock { font-size: 11px; color: var(--market-soft); margin: 10px 0 0; }
   .market-clock time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  @media (min-width: 761px) and (max-width: 1099px) { .market-venues { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 760px) { .market-venues { grid-template-columns: 1fr; gap: 9px; margin-top: 12px; } }
 </style>
 <section class="exchange-market" id="markets" aria-labelledby="market-title">
@@ -58,15 +66,26 @@
       <p class="market-clock"><span data-market-label="ticker">行情时间</span> <time data-market-clock>—</time></p>
     </article>
     <article class="market-venue" data-market-venue="LBank">
-      <div class="market-venue-head"><h3><a href="https://www.lbank.com/trade/marschain_usdt" target="_blank" rel="noopener noreferrer">LBank</a><small>MARSCHAIN/USDT</small></h3><span class="market-status" data-market-status data-state="unavailable">读取中</span></div>
+      <div class="market-venue-head"><h3><a href="https://www.lbank.com/trade/marschain_usdt" target="_blank" rel="noopener noreferrer">LBank</a><small>MARS/USDT</small></h3><span class="market-status" data-market-status data-state="unavailable">读取中</span></div>
       <p class="market-price"><span data-market-price>—</span><small>USDT</small></p>
       <dl class="market-kpis">
-        <div><dt data-market-label="volume">24 小时成交量</dt><dd><span data-market-volume>—</span><small>MARSCHAIN</small></dd></div>
+        <div><dt data-market-label="volume">24 小时成交量</dt><dd><span data-market-volume>—</span><small>MARS</small></dd></div>
         <div><dt data-market-label="turnover">24 小时成交额</dt><dd><span data-market-turnover>—</span><small>USDT</small></dd></div>
-        <div><dt data-market-label="buyDepth">公开买盘总量</dt><dd><span data-market-buy-depth>—</span><small>MARSCHAIN</small></dd></div>
-        <div><dt data-market-label="sellDepth">公开卖盘总量</dt><dd><span data-market-sell-depth>—</span><small>MARSCHAIN</small></dd></div>
+        <div><dt data-market-label="buyDepth">公开买盘总量</dt><dd><span data-market-buy-depth>—</span><small>MARS</small></dd></div>
+        <div><dt data-market-label="sellDepth">公开卖盘总量</dt><dd><span data-market-sell-depth>—</span><small>MARS</small></dd></div>
       </dl>
       <p class="market-clock"><span data-market-label="trade">最后成交时间</span> <time data-market-clock>—</time></p>
+    </article>
+    <article class="market-venue" data-market-venue="Aster">
+      <div class="market-venue-head"><h3><a href="https://www.asterdex.com/en/spot/MARSUSDT" target="_blank" rel="noopener noreferrer">Aster</a><small>MARS/USDT</small></h3><span class="market-status" data-market-status data-state="unavailable">读取中</span></div>
+      <p class="market-price"><span data-market-price>—</span><small>USDT</small></p>
+      <dl class="market-kpis">
+        <div><dt data-market-label="volume">24 小时成交量</dt><dd><span data-market-volume>—</span><small>MARS</small></dd></div>
+        <div><dt data-market-label="turnover">24 小时成交额</dt><dd><span data-market-turnover>—</span><small>USDT</small></dd></div>
+        <div><dt data-market-label="buyDepth">公开买盘总量</dt><dd><span data-market-buy-depth>—</span><small>MARS</small></dd></div>
+        <div><dt data-market-label="sellDepth">公开卖盘总量</dt><dd><span data-market-sell-depth>—</span><small>MARS</small></dd></div>
+      </dl>
+      <p class="market-clock"><span data-market-label="ticker">行情时间</span> <time data-market-clock>—</time></p>
     </article>
   </div>
 </section>

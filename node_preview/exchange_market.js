@@ -21,6 +21,7 @@
     const labels = copy[lang] || copy.zh;
     const zh = labels === copy.zh;
     const amount = new Intl.NumberFormat(lang, {maximumFractionDigits: 2});
+    const wholeAmount = new Intl.NumberFormat(lang, {maximumFractionDigits: 0});
     const clock = new Intl.DateTimeFormat('sv-SE', {timeZone: zh ? 'Asia/Shanghai' : 'UTC',
       year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'});
 
@@ -41,15 +42,15 @@
       status.dataset.state = current === 'stale' ? 'late' : current;
       status.textContent = labels[current];
       card.querySelector('[data-market-price]').textContent = price;
-      for (const [selector, value] of [['[data-market-volume]', quote?.base_volume_24h],
-        ['[data-market-turnover]', quote?.quote_turnover_24h_usdt]]) {
+      const coinAmount = card.dataset.marketVenue === 'LBank' ? wholeAmount : amount;
+      for (const [selector, value, formatter] of [
+        ['[data-market-volume]', quote?.base_volume_24h, coinAmount],
+        ['[data-market-turnover]', quote?.quote_turnover_24h_usdt, amount],
+        ['[data-market-buy-depth]', quote?.buy_depth_mars, coinAmount],
+        ['[data-market-sell-depth]', quote?.sell_depth_mars, coinAmount],
+      ]) {
         const number = toNumber(value);
-        card.querySelector(selector).textContent = Number.isFinite(number) ? amount.format(number) : '—';
-      }
-      for (const [selector, value] of [['[data-market-buy-depth]', quote?.buy_depth_mars],
-        ['[data-market-sell-depth]', quote?.sell_depth_mars]]) {
-        const number = toNumber(value);
-        card.querySelector(selector).textContent = Number.isFinite(number) ? amount.format(number) : '—';
+        card.querySelector(selector).textContent = Number.isFinite(number) ? formatter.format(number) : '—';
       }
       const time = card.querySelector('[data-market-clock]');
       if (Number.isFinite(sourceTime)) {
