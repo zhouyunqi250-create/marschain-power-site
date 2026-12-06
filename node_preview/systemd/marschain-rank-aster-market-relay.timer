@@ -1,0 +1,10 @@
+[Unit]
+Description=Request Aster market data every two minutes
+
+[Timer]
+OnCalendar=*-*-* *:00/2:00
+AccuracySec=1s
+Unit=marschain-rank-aster-market-relay.service
+
+[Install]
+WantedBy=timers.target

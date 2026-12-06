@@ -1,0 +1,73 @@
+name: Publish Aster spot market receipt
+
+on:
+  push:
+    branches: [aster-market-request]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: aster-market-relay
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    if: github.repository == 'zhouyunqi250-create/marschain-power-site' && startsWith(github.event.head_commit.message, 'Aster market slot ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and publish one public snapshot
+        env:
+          REQUEST_MESSAGE: ${{ github.event.head_commit.message }}
+        shell: bash
+        run: |
+          python3 - <<'PY' > aster-market.json
+          import json
+          import os
+          import re
+          from concurrent.futures import ThreadPoolExecutor
+          from datetime import datetime, timezone
+          from node_preview import exchange_quotes as markets
+
+          match = re.fullmatch(r"Aster market slot ([0-9]+)", os.environ["REQUEST_MESSAGE"].strip())
+          if match is None:
+              raise ValueError("Invalid Aster market request")
+          slot = int(match[1])
+          now = datetime.now(timezone.utc)
+          if not 0 <= now.timestamp() - slot < 120 or slot % 120:
+              raise ValueError("Aster request is outside its two-minute slot")
+          _, (host,), ticker_path = markets.MARKETS["Aster"]
+          _, depth_path = markets.DEPTH_MARKETS["Aster"]
+          with ThreadPoolExecutor(max_workers=2) as pool:
+              ticker_future = pool.submit(markets._fetch, "Aster", host, ticker_path)
+              depth_future = pool.submit(markets._fetch_depth, "Aster", host, depth_path)
+              ticker, depth = ticker_future.result(), depth_future.result()
+          if not ticker or not depth:
+              raise ValueError("Aster quote or depth is unavailable")
+          values = ticker | depth
+          receipt = {"schema": 1, "slot": slot, "request_commit": os.environ["GITHUB_SHA"],
+                     "checked_at": now.isoformat(timespec="milliseconds"),
+                     "quote": {key: values[key] for key in markets.PUBLIC_QUOTE_FIELDS}}
+          print(json.dumps(markets.validate_aster_github_receipt(receipt)))
+          PY
+          ref=refs/heads/aster-market-data
+          previous=$(git ls-remote origin "$ref" | cut -f1)
+          if [[ -n "$previous" ]]; then
+            git fetch --no-tags --depth=1 origin "$ref"
+            previous=$(git rev-parse FETCH_HEAD)
+            git show "$previous:aster-market.json" > previous-aster-market.json
+            python3 - <<'PY'
+          import json
+          from pathlib import Path
+          current = json.loads(Path("aster-market.json").read_bytes())
+          previous = json.loads(Path("previous-aster-market.json").read_bytes())
+          if current["slot"] <= previous["slot"]:
+              raise ValueError("A newer or identical Aster slot was already published")
+          PY
+          fi
+          blob=$(git hash-object -w aster-market.json)
+          tree=$(printf '100644 blob %s\taster-market.json\n' "$blob" | git mktree)
+          commit=$(git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit-tree "$tree" -m 'Aster public spot market receipt')
+          git push --force-with-lease="$ref:$previous" origin "$commit:$ref"

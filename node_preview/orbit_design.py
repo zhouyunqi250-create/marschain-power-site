@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 import re
 
+from node_preview.application_channels import add_channels
+
 _ROOT = Path(__file__).parent
 _ASSETS = _ROOT / "hero_concepts"
 _CSS_NAMES = ("shared.css", "orbit.css", "orbit_finish.css", "orbit_finish_hero.css",
@@ -18,7 +20,7 @@ _CSS_NAMES = ("shared.css", "orbit.css", "orbit_finish.css", "orbit_finish_hero.
 # cannot leave the static HTML cached behind an unchanged builder hash.
 ORBIT_RUNTIME_SOURCES = tuple(_ROOT / name for name in (
     "intro_orbit_resonance.js", "orbit_opening.js", "orbit_navigation.js", "orbit_locale.js"))
-ORBIT_SOURCES = (Path(__file__), _ASSETS / "orbit.html",
+ORBIT_SOURCES = (Path(__file__), _ROOT / "application_channels.py", _ASSETS / "orbit.html",
                  *(_ASSETS / name for name in _CSS_NAMES), *ORBIT_RUNTIME_SOURCES)
 
 _SIDEBAR = '''<aside class="mc-sidebar" id="mc-sidebar-menu" aria-label="板块导航"><a class="mc-sidebar-brand" href="#top">MarsChain<span>算力排行榜</span></a><nav><a href="#top">概览</a><a href="#rank">算力排行</a><a href="#pulse">核心数据</a><a href="#growth">周期增长</a><a href="#equation">方程系数</a><a href="#risk">数据说明</a></nav><div class="mc-sidebar-feedback"><span class="mc-feedback-label">意见反馈</span><span class="mc-feedback-email">yunqihaoyun521@163.com</span></div><p>链上数据 · 每分钟更新</p></aside><button class="mc-sidebar-toggle" type="button" aria-expanded="false" aria-controls="mc-sidebar-menu">☰ 板块导航</button>'''
@@ -121,4 +123,5 @@ def apply_orbit_design(markup: str, mobile: bool) -> str:
     # Reuse the approved source treatments without exposing a preview class or
     # requiring extra uploaded assets in the formal object allowlist.
     css = css.replace("mc-concept-page", "mc-orbit-page")
-    return _once(markup, '</head>', '<style id="mc-orbit-design">\n' + css + _SUPPLEMENT + '\n</style>\n</head>')
+    markup = _once(markup, '</head>', '<style id="mc-orbit-design">\n' + css + _SUPPLEMENT + '\n</style>\n</head>')
+    return add_channels(markup)

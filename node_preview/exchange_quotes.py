@@ -1,4 +1,4 @@
-"""Collect and retain independent public KTX and LBank spot market snapshots."""
+"""Collect and retain independent public KTX, LBank and Aster spot snapshots."""
 
 from __future__ import annotations
 
@@ -7,13 +7,17 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_FLOOR
 import fcntl
+from functools import partial
+import http.client
 from http.client import HTTPException
 import json
 from pathlib import Path
 import re
+import socket
 import stat
+import ssl
 from time import monotonic
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener, getproxies
 
 from node_preview.bootstrap import atomic_json
 
@@ -23,19 +27,25 @@ MARKETS = {
             "/api/v1/ticker?market=spot&symbol=MARS_USDT"),
     "LBank": ("last_trade", ("api.lbank.info", "api.lbkex.com"),
               "/v2/ticker/24hr.do?symbol=marschain_usdt"),
+    "Aster": ("ticker_24h", ("sapi.asterdex.com",),
+              "/api/v1/ticker/24hr?symbol=MARSUSDT"),
 }
 DEPTH_MARKETS = {
     "KTX": (("api.ktx.com", "api.ktx.news", "api.ktx.exchange"),
             "/api/v1/order_book?market=spot&symbol=MARS_USDT&level=1000&price_scale=4"),
     "LBank": (("api.lbank.info", "api.lbkex.com"),
               "/v2/depth.do?symbol=marschain_usdt&size=200"),
+    "Aster": (("sapi.asterdex.com",),
+              "/api/v1/depth?symbol=MARSUSDT&limit=1000"),
 }
-RETRY_HOSTS = {"KTX": "api.ktx.exchange", "LBank": "api.lbkex.com"}
+RETRY_HOSTS = {"KTX": "api.ktx.exchange", "LBank": "api.lbkex.com", "Aster": "sapi.asterdex.com"}
 REQUEST_TIMEOUT = 6
 COLLECTION_TIMEOUT = 10
 MAX_BODY_BYTES = 65536
 MAX_SNAPSHOT_BYTES = 8192
 SNAPSHOT_FILE = "exchange-quotes.json"
+ASTER_GITHUB_FILE = "aster-github-market.json"
+ASTER_GITHUB_MAX_AGE = timedelta(minutes=3)
 STALE_AFTER = timedelta(minutes=3)
 MAX_CLOCK_SKEW = timedelta(minutes=1)
 DECIMAL_TEXT = re.compile(r"[0-9]{1,24}(?:\.[0-9]{1,24})?\Z")
@@ -51,6 +61,43 @@ PUBLIC_QUOTE_FIELDS = frozenset({"exchange", "symbol", "status", "source_at", "r
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host, *args, pinned_ipv4: str, **kwargs):
+        super().__init__(host, *args, **kwargs)
+
+        def connect_ipv4(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT,
+                         source_address=None, **_options):
+            return socket.create_connection((pinned_ipv4, address[1]), timeout, source_address)
+
+        self._create_connection = connect_ipv4
+
+
+class _PinnedHTTPSHandler(HTTPSHandler):
+    def __init__(self, ipv4: str):
+        super().__init__()
+        self.ipv4 = ipv4
+
+    def https_open(self, request):
+        connection = partial(_PinnedHTTPSConnection, pinned_ipv4=self.ipv4)
+        return self.do_open(connection, request, context=ssl.create_default_context())
+
+
+def _aster_openers(host: str):
+    """Return ordinary or per-address HTTPS openers without changing system DNS."""
+    if host != "sapi.asterdex.com" or getproxies().get("https"):
+        return [(build_opener(_NoRedirect()), REQUEST_TIMEOUT)]
+    try:
+        answers = socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
+        addresses = tuple(dict.fromkeys(answer[4][0] for answer in answers))
+    except OSError:
+        addresses = ()
+    if not addresses:
+        return [(build_opener(_NoRedirect()), REQUEST_TIMEOUT)]
+    per_attempt = max(1.0, REQUEST_TIMEOUT / len(addresses))
+    return [(build_opener(ProxyHandler({}), _PinnedHTTPSHandler(address), _NoRedirect()), per_attempt)
+            for address in addresses]
 
 
 def _amount(value: object, *, positive: bool = False) -> str | None:
@@ -87,13 +134,22 @@ def _normalize(exchange: str, host: str, payload: object, received: datetime) ->
             raise ValueError("Unexpected KTX trading pair")
         last = row.get("last", row.get("Last"))
         volume, turnover, stamp = row.get("volume"), row.get("amount"), row.get("time")
-    else:
+    elif exchange == "LBank":
         row = _market_row(payload, "error_code", "data")
         ticker = row.get("ticker")
         if row.get("symbol") != "marschain_usdt" or not isinstance(ticker, dict):
             raise ValueError("Unexpected LBank trading pair")
         last, volume, turnover = ticker.get("latest"), ticker.get("vol"), ticker.get("turnover")
         stamp = row.get("timestamp")
+    else:
+        if (payload.get("symbol") != "MARSUSDT"
+                or payload.get("baseAsset") != "MARS"
+                or payload.get("quoteAsset") != "USDT"):
+            raise ValueError("Unexpected Aster trading pair")
+        last = payload.get("lastPrice")
+        volume = payload.get("volume")
+        turnover = payload.get("quoteVolume")
+        stamp = payload.get("closeTime")
     price = _amount(last, positive=True)
     if price is None or not MILLISECONDS.fullmatch(str(stamp)):
         raise ValueError("Invalid market price or timestamp")
@@ -118,17 +174,19 @@ def _fetch(exchange: str, host: str, path: str, *, timeout: float = REQUEST_TIME
     url = f"https://{host}{path}"
     request = Request(url, headers={"Accept": "application/json", "Cache-Control": "no-cache",
                                     "User-Agent": "MarsChainRank/1 market quote check"})
-    try:
-        with build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
-            if response.status != 200 or response.geturl() != url:
-                return None
-            body = response.read(MAX_BODY_BYTES + 1)
-        if len(body) > MAX_BODY_BYTES:
-            return None
-        received = datetime.now(timezone.utc)
-        return _normalize(exchange, host, json.loads(body, parse_float=Decimal), received)
-    except (OSError, ValueError, OverflowError, RecursionError, HTTPException):
-        return None
+    for opener, attempt_timeout in _aster_openers(host):
+        try:
+            with opener.open(request, timeout=min(timeout, attempt_timeout)) as response:
+                if response.status != 200 or response.geturl() != url:
+                    continue
+                body = response.read(MAX_BODY_BYTES + 1)
+            if len(body) > MAX_BODY_BYTES:
+                continue
+            received = datetime.now(timezone.utc)
+            return _normalize(exchange, host, json.loads(body, parse_float=Decimal), received)
+        except (OSError, ValueError, OverflowError, RecursionError, HTTPException):
+            continue
+    return None
 
 
 def _depth_rows(exchange: str, payload: object) -> tuple[list, list, str]:
@@ -139,11 +197,14 @@ def _depth_rows(exchange: str, payload: object) -> tuple[list, list, str]:
             raise ValueError("Unexpected KTX depth response")
         data = payload["result"]
         asks, bids, stamp = data.get("a"), data.get("b"), data.get("t")
-    else:
+    elif exchange == "LBank":
         if payload.get("error_code") != 0 or not isinstance(payload.get("data"), dict):
             raise ValueError("Unexpected LBank depth response")
         data = payload["data"]
         asks, bids, stamp = data.get("asks"), data.get("bids"), data.get("timestamp")
+    else:
+        asks, bids = payload.get("asks"), payload.get("bids")
+        stamp = payload.get("T", payload.get("E"))
     if (not isinstance(asks, list) or not isinstance(bids, list)
             or not MILLISECONDS.fullmatch(str(stamp))):
         raise ValueError("Invalid depth rows or timestamp")
@@ -170,29 +231,31 @@ def _fetch_depth(exchange: str, host: str, path: str, *, timeout: float = REQUES
     url = f"https://{host}{path}"
     request = Request(url, headers={"Accept": "application/json", "Cache-Control": "no-cache",
                                     "User-Agent": "MarsChainRank/1 public depth check"})
-    try:
-        with build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
-            if response.status != 200 or response.geturl() != url:
-                return None
-            body = response.read(MAX_BODY_BYTES + 1)
-        if len(body) > MAX_BODY_BYTES:
-            return None
-        now = datetime.now(timezone.utc)
-        received = now.replace(microsecond=now.microsecond // 1000 * 1000)
-        asks, bids, stamp = _depth_rows(exchange, json.loads(body, parse_float=Decimal))
-        source = datetime.fromtimestamp(int(stamp) / 1000, timezone.utc)
-        if not 2010 <= source.year <= 2100 or source > received + MAX_CLOCK_SKEW:
-            raise ValueError("Depth timestamp is outside the supported time range")
-        buy, buy_levels = _depth_total(bids)
-        sell, sell_levels = _depth_total(asks)
-        return {"depth_status": "stale" if received - source > STALE_AFTER else "ok",
-                "buy_depth_mars": buy, "sell_depth_mars": sell,
-                "buy_depth_levels": buy_levels, "sell_depth_levels": sell_levels,
-                "depth_group": "0.01", "depth_source_at": source.isoformat(timespec="milliseconds"),
-                "depth_received_at": received.isoformat(timespec="milliseconds"),
-                "source_host": host}
-    except (OSError, ValueError, OverflowError, RecursionError, HTTPException):
-        return None
+    for opener, attempt_timeout in _aster_openers(host):
+        try:
+            with opener.open(request, timeout=min(timeout, attempt_timeout)) as response:
+                if response.status != 200 or response.geturl() != url:
+                    continue
+                body = response.read(MAX_BODY_BYTES + 1)
+            if len(body) > MAX_BODY_BYTES:
+                continue
+            now = datetime.now(timezone.utc)
+            received = now.replace(microsecond=now.microsecond // 1000 * 1000)
+            asks, bids, stamp = _depth_rows(exchange, json.loads(body, parse_float=Decimal))
+            source = datetime.fromtimestamp(int(stamp) / 1000, timezone.utc)
+            if not 2010 <= source.year <= 2100 or source > received + MAX_CLOCK_SKEW:
+                raise ValueError("Depth timestamp is outside the supported time range")
+            buy, buy_levels = _depth_total(bids)
+            sell, sell_levels = _depth_total(asks)
+            return {"depth_status": "stale" if received - source > STALE_AFTER else "ok",
+                    "buy_depth_mars": buy, "sell_depth_mars": sell,
+                    "buy_depth_levels": buy_levels, "sell_depth_levels": sell_levels,
+                    "depth_group": "0.01", "depth_source_at": source.isoformat(timespec="milliseconds"),
+                    "depth_received_at": received.isoformat(timespec="milliseconds"),
+                    "source_host": host}
+        except (OSError, ValueError, OverflowError, RecursionError, HTTPException):
+            continue
+    return None
 
 
 def _unavailable(exchange: str) -> dict:
@@ -205,15 +268,18 @@ def _unavailable(exchange: str) -> dict:
             "depth_source_at": None, "depth_received_at": None}
 
 
-def collect_quotes() -> dict:
+def collect_quotes(*, direct_aster: bool = True) -> dict:
     """Check the documented endpoints concurrently and keep each market separate."""
     checked_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
     deadline = monotonic() + COLLECTION_TIMEOUT
-    targets = [("ticker", exchange, host, path) for exchange, (_, hosts, path) in MARKETS.items() for host in hosts]
-    targets += [("depth", exchange, host, path) for exchange, (hosts, path) in DEPTH_MARKETS.items() for host in hosts]
+    direct_markets = {name for name in MARKETS if name != "Aster" or direct_aster}
+    targets = [("ticker", exchange, host, path) for exchange, (_, hosts, path) in MARKETS.items()
+               if exchange in direct_markets for host in hosts]
+    targets += [("depth", exchange, host, path) for exchange, (hosts, path) in DEPTH_MARKETS.items()
+                if exchange in direct_markets for host in hosts]
     observations = {"ticker": {exchange: [] for exchange in MARKETS},
                     "depth": {exchange: [] for exchange in DEPTH_MARKETS}}
-    can_retry = {("ticker", exchange) for exchange in MARKETS} | {("depth", exchange) for exchange in DEPTH_MARKETS}
+    can_retry = {(kind, exchange) for kind in ("ticker", "depth") for exchange in direct_markets}
     pool = ThreadPoolExecutor(max_workers=len(targets))
     try:
         pending = {}
@@ -295,7 +361,8 @@ def validate_public_snapshot(value: object, *, now: datetime | None = None) -> d
         if (received > min(current, checked_at + timedelta(seconds=COLLECTION_TIMEOUT)) + MAX_CLOCK_SKEW
                 or source > received + MAX_CLOCK_SKEW):
             raise ValueError("Exchange quote clocks are inconsistent")
-        if status != "retained" and (received < checked_at or (status == "stale") != (received - source > STALE_AFTER)):
+        earliest = checked_at - ASTER_GITHUB_MAX_AGE if exchange == "Aster" else checked_at
+        if status != "retained" and (received < earliest or (status == "stale") != (received - source > STALE_AFTER)):
             raise ValueError("Exchange quote age and status disagree")
         for key in AMOUNT_FIELDS:
             amount = quote[key]
@@ -315,7 +382,7 @@ def validate_public_snapshot(value: object, *, now: datetime | None = None) -> d
             depth_received = _timestamp(quote["depth_received_at"])
             if depth_source > depth_received + MAX_CLOCK_SKEW:
                 raise ValueError("Exchange depth clocks are inconsistent")
-            if depth_status != "retained" and (depth_received < checked_at
+            if depth_status != "retained" and (depth_received < earliest
                     or (depth_status == "stale") != (depth_received - depth_source > STALE_AFTER)):
                 raise ValueError("Exchange depth age and status disagree")
             if quote["depth_group"] != "0.01":
@@ -341,20 +408,70 @@ def load_public_snapshot(root: Path) -> dict | None:
         with path.open("rb") as file:
             data = file.read(MAX_SNAPSHOT_BYTES + 1)
         if len(data) <= MAX_SNAPSHOT_BYTES:
-            return validate_public_snapshot(json.loads(data))
+            value = json.loads(data)
+            # Keep the two-venue snapshot from before Aster was added usable
+            # during the first server collection after the code update. The
+            # missing venue starts unavailable and can be replaced by its first
+            # successful observation without discarding older KTX/LBank data.
+            if isinstance(value, dict) and isinstance(value.get("quotes"), list):
+                exchanges = [item.get("exchange") for item in value["quotes"] if isinstance(item, dict)]
+                if exchanges == ["KTX", "LBank"]:
+                    value = {**value, "quotes": [*value["quotes"], _unavailable("Aster")]}
+            return validate_public_snapshot(value)
     except (OSError, ValueError, RecursionError):
         pass
     return None
 
 
-def update_quotes(root: Path) -> dict:
+def validate_aster_github_receipt(data: object, *, now: datetime | None = None) -> dict:
+    """Validate a single fresh GitHub receipt against the regular public schema."""
+    now = datetime.now(timezone.utc) if now is None else now
+    if not isinstance(data, dict) or set(data) != {"schema", "slot", "request_commit", "checked_at", "quote"}:
+        raise ValueError("Invalid Aster GitHub receipt envelope")
+    slot = data["slot"]
+    commit = data["request_commit"]
+    if (type(slot) is not int or slot < 0 or slot % 120
+            or not isinstance(commit, str) or not re.fullmatch(r"[a-f0-9]{40}", commit)):
+        raise ValueError("Invalid Aster GitHub request identity")
+    checked = _timestamp(data["checked_at"])
+    if not 0 <= checked.timestamp() - slot < 120 or not -MAX_CLOCK_SKEW <= now - checked <= ASTER_GITHUB_MAX_AGE:
+        raise ValueError("Aster GitHub receipt is outside its freshness window")
+    quote = data["quote"]
+    blanks = [{key: value[key] for key in PUBLIC_QUOTE_FIELDS}
+              for value in (_unavailable("KTX"), _unavailable("LBank"))]
+    validate_public_snapshot({"schema": data["schema"], "checked_at": data["checked_at"],
+                              "quotes": [*blanks, quote]}, now=now)
+    if (quote["status"] != "ok" or quote["depth_status"] != "ok"
+            or not all(checked <= _timestamp(quote[field]) <= checked + timedelta(seconds=COLLECTION_TIMEOUT)
+                       for field in ("received_at", "depth_received_at"))
+            or now - min(_timestamp(quote[field]) for field in ("source_at", "depth_source_at")) > STALE_AFTER):
+        raise ValueError("Aster GitHub receipt must contain current quote and depth")
+    return data
+
+
+def _read_aster_github_quote(state: Path, checked_at: str) -> dict | None:
+    try:
+        with (state / ASTER_GITHUB_FILE).open("rb") as file:
+            raw = file.read(MAX_SNAPSHOT_BYTES + 1)
+        if len(raw) > MAX_SNAPSHOT_BYTES:
+            return None
+        return validate_aster_github_receipt(json.loads(raw), now=_timestamp(checked_at))["quote"]
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def update_quotes(root: Path, *, aster_github: bool = False) -> dict:
     """Write one collection result while preserving each venue's last valid receipt."""
     state = root / "state"
     state.mkdir(parents=True, exist_ok=True)
     with (state / "exchange-quotes.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         previous = load_public_snapshot(root)
-        result = collect_quotes()
+        result = collect_quotes(direct_aster=False) if aster_github else collect_quotes()
+        if aster_github:
+            hosted_quote = _read_aster_github_quote(state, result["checked_at"])
+            if hosted_quote is not None:
+                result["quotes"][-1] = hosted_quote
         if previous and result["checked_at"] < previous["checked_at"]:
             return previous
         prior_quotes = {quote["exchange"]: quote for quote in previous["quotes"]} if previous else {}
@@ -372,6 +489,8 @@ def update_quotes(root: Path) -> dict:
             prior = prior_quotes.get(quote["exchange"])
             if prior and prior["source_at"] and (quote["source_at"] is None or quote["source_at"] < prior["source_at"]):
                 quote = {**prior, "status": "retained"}
+                if prior.get("depth_source_at"):
+                    quote["depth_status"] = "retained"
             elif prior and prior.get("depth_source_at") and (
                     quote.get("depth_source_at") is None
                     or quote["depth_source_at"] < prior["depth_source_at"]):
@@ -388,9 +507,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--once", action="store_true", required=True, help="Run one collection and exit")
+    parser.add_argument("--aster-github", action="store_true", help="Read Aster from the server GitHub receipt")
     args = parser.parse_args()
     try:
-        snapshot = update_quotes(args.root.expanduser().resolve())
+        snapshot = update_quotes(args.root.expanduser().resolve(), aster_github=args.aster_github)
     except BlockingIOError:
         print(json.dumps({"state": "busy"}))
         return
