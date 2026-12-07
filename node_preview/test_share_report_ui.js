@@ -11,14 +11,15 @@ const SOURCE = fs.readFileSync(path.join(__dirname, 'share_report_ui.js'), 'utf8
 const CLOCK = Date.parse('2026-10-29T16:42:00Z');
 const SECOND = CLOCK / 1000;
 const PENDING = '快报数据更新中，补齐后将自动生成。';
-const REQUIRED = ['price', 'highestPrice', 'triggerPrice', 'circulation', 'addresses'];
+const REQUIRED = ['price', 'highestPrice', 'triggerPrice', 'addresses'];
+const DETAILED_ONLY = ['circulation', 'perCoin', 'oneYiOutput', 'burned'];
 const model = (live = {}) => ({
   live: {
     price: '0.01035', highestPrice: '0.02254', triggerPrice: '0.01127',
     circulation: '201.86亿枚', addresses: '286,323个',
     snapshotTimeText: '2026-10-30 00:42', snapshotUtcText: '2026-10-29 16:42',
     totalPower: '576.127万亿', perCoin: '344.14万', oneYiOutput: '29.058枚/日',
-    top100Share: '34.64%', burned: '350.857亿枚', ...live,
+    top100Share: '34.64%', top100HolderShare: '15.60%', burned: '350.857亿枚', ...live,
   },
   daily: {
     dateLabel: '2026.10.29',
@@ -55,12 +56,13 @@ const harness = (data, options = {}) => {
     constructor(...args) { super(...(args.length ? args : [clock])); }
     static now() { return clock; }
   }
-  const calls = { render: [], renderLanguages: [], build: [], encoded: 0, downloads: [], shares: [], prepare: 0, prepareLanguages: [] };
+  const calls = { render: [], renderLanguages: [], renderVersions: [], build: [], encoded: 0, downloads: [], shares: [], prepare: 0, prepareLanguages: [] };
   const events = new Map();
   const nodes = Object.fromEntries(['download', 'share', 'refresh', 'status', 'snapshot', 'daily', 'scope',
-    'title', 'snapshot-label', 'daily-label', 'close', 'language-group']
+    'title', 'snapshot-label', 'daily-label', 'close', 'language-group', 'version-group']
     .map(key => [key, element()]));
   const languages = ['zh', 'en', 'ja', 'ko'].map(language => ({ ...element(), dataset: { posterLanguage: language } }));
+  const versions = ['A', 'B'].map(version => ({ ...element(), dataset: { posterVersion: version } }));
   let displayed = null;
   const canvas = () => ({
     ...element(), width: 300, height: 150,
@@ -83,8 +85,10 @@ const harness = (data, options = {}) => {
     },
     querySelectorAll(selector) {
       if (selector === '[data-poster-language]') return languages;
-      assert.equal(selector, '.poster-actions button, [data-poster-language]');
-      return [nodes.download, nodes.share, nodes.refresh, ...languages];
+      if (selector === '[data-poster-version]') return versions;
+      if (selector === '[data-poster-language], [data-poster-version]') return [...languages, ...versions];
+      assert.equal(selector, '.poster-actions button, [data-poster-language], [data-poster-version]');
+      return [nodes.download, nodes.share, nodes.refresh, ...languages, ...versions];
     },
   };
   nodes.copy = element();
@@ -109,43 +113,38 @@ const harness = (data, options = {}) => {
       data.live.retained = value.state === 'retained';
       return data;
     } },
-    MarsUnifiedReport: {
-      prepare() { calls.prepare += 1; calls.prepareLanguages.push('zh'); return options.prepare ? options.prepare('zh') : Promise.resolve(); },
-      render(staged, value) {
-        calls.render.push(value);
-        calls.renderLanguages.push('zh');
-        staged.width = 1024;
-        staged.height = 1776;
-      },
-    },
-    MarsEnglishReport: {
-      prepare() { calls.prepare += 1; calls.prepareLanguages.push('en'); return options.prepare ? options.prepare('en') : Promise.resolve(); },
-      render(staged, value) {
-        calls.render.push(value);
-        calls.renderLanguages.push('en');
-        staged.width = 1024;
-        staged.height = 1840;
-      },
-    },
     addEventListener(name, handler) { events.set(name, handler); },
     setTimeout(handler) { handler(); return 0; },
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'report_locales.js'), 'utf8'), { window });
-  window.MarsReportRenderers = { zh: window.MarsUnifiedReport, en: window.MarsEnglishReport };
-  for (const language of ['ja', 'ko']) window.MarsReportRenderers[language] = {
-    prepare() { calls.prepare += 1; calls.prepareLanguages.push(language); return options.prepare ? options.prepare(language) : Promise.resolve(); },
-    render(staged, value) {
-      calls.render.push(value); calls.renderLanguages.push(language);
-      staged.width = 1024; staged.height = 1840;
-    },
-  };
+  const renderers = (version) => Object.fromEntries(['zh', 'en', 'ja', 'ko'].map(language => {
+    const width = version === 'A' ? 1560 : 1024;
+    const height = version === 'A' ? 1860 : language === 'zh' ? 1750 : 1816;
+    return [language, {
+      width, height,
+      prepare() {
+        calls.prepare += 1;
+        calls.prepareLanguages.push(language);
+        return options.prepare ? options.prepare(language, version) : Promise.resolve();
+      },
+      render(staged, value) {
+        calls.render.push(value);
+        calls.renderLanguages.push(language);
+        calls.renderVersions.push(version);
+        staged.width = width;
+        staged.height = height;
+      },
+    }];
+  }));
+  window.MarsBriefCompactRenderers = renderers('A');
+  window.MarsReportRenderers = renderers('B');
   // Expose only this module's private state in memory. The published source is
   // unmodified and gains no diagnostic globals or bypasses from this harness.
   const hooks = `
   window.reportHarness = {
     attach(value) { modal=value.modal; panel=value.panel; canvas=value.canvas; placeholder=value.placeholder; },
-    state() { return { busy, sharing, exportable, rendered, language: selectedLanguage() }; },
-    generate, download, share, filename, changeLanguage, open, close
+    state() { return { busy, sharing, exportable, rendered, language: selectedLanguage(), version: reportVersion }; },
+    generate, download, share, filename, changeLanguage, changeVersion, open, close
   };
 })();`;
   assert.match(SOURCE, /\}\)\(\);\s*$/);
@@ -159,7 +158,7 @@ const harness = (data, options = {}) => {
   const api = window.reportHarness;
   api.attach({ modal, panel, canvas: displayed, placeholder });
   return {
-    api, calls, nodes, modal, placeholder, languages, document,
+    api, calls, nodes, modal, placeholder, languages, versions, document,
     displayed: () => displayed,
     update(next, options) {
       window.MarsShareReportPayload = bundle(next, options);
@@ -203,7 +202,7 @@ test('missing official fields cannot reach render, encoding, download or share',
 });
 
 test('a new complete bundle automatically recovers pending generation', async () => {
-  const h = harness(model({ circulation: '待补齐' }));
+  const h = harness(model({ highestPrice: '待补齐' }));
   await h.api.generate();
   h.update(model());
   await flush();
@@ -213,7 +212,7 @@ test('a new complete bundle automatically recovers pending generation', async ()
   assert.equal(h.nodes.download.disabled, false);
   assert.equal(h.nodes.share.disabled, false);
   assert.equal(await h.api.download(), true);
-  assert.equal(h.calls.downloads[0], 'marschain-report-2026-10-30-0042.png');
+  assert.equal(h.calls.downloads[0], 'marschain-report-2026-10-30-0042-A.png');
   assert.equal(h.calls.render[0].daily.periods[0].addresses, '暂无可比采样');
   assert.equal(h.calls.render[0].daily.periods[1].burned, '待补齐');
 });
@@ -237,7 +236,7 @@ test('a complete generated picture remains a fixed snapshot on later live update
   assert.equal(h.calls.render.length, 1);
   assert.equal(h.api.state().rendered.data, firstPicture);
   assert.equal(await h.api.download(), true);
-  assert.equal(h.calls.downloads[0], 'marschain-report-2026-10-30-0042.png');
+  assert.equal(h.calls.downloads[0], 'marschain-report-2026-10-30-0042-A.png');
 });
 
 test('export rechecks the stored model and blocks a historical partial image', async () => {
@@ -267,7 +266,7 @@ test('an incomplete refresh retains the previous complete snapshot with the reta
   assert.equal(h.calls.render.length, 2);
   assert.equal(h.api.state().rendered.data.live.retained, true);
   assert.equal(h.api.state().rendered.data.live.price, '0.01035');
-  assert.match(h.nodes.status.textContent, /^更新暂缓，保留上次完整快照。/);
+  assert.match(h.nodes.status.textContent, /^实时快照沿用上次有效数据。/);
 });
 
 test('download names use the verified snapshot wall time, with the prior fallback only for invalid times', () => {
@@ -289,10 +288,10 @@ test('a server-retained complete bundle remains downloadable with its original c
   assert.equal(h.api.state().rendered.data.live.retained, true);
   assert.equal(h.api.state().rendered.data.live.snapshotTimeText, atTime(originalTime));
   assert.equal(h.api.state().rendered.data.daily.rangeText, data.daily.rangeText);
-  assert.equal(h.nodes.status.textContent, '更新暂缓，保留上次完整快照。');
-  assert.match(h.nodes.scope.textContent, /数据时间保持原样/);
+  assert.equal(h.nodes.status.textContent, '实时快照沿用上次有效数据。');
+  assert.match(h.nodes.scope.textContent, /保留上次有效数据及原时间/);
   assert.equal(await h.api.download(), true);
-  assert.equal(h.calls.downloads[0], 'marschain-report-2026-10-29-0042.png');
+  assert.equal(h.calls.downloads[0], 'marschain-report-2026-10-29-0042-A.png');
   const sharing = h.api.share();
   assert.equal(h.calls.shares.length, 1, 'a prepared retained Blob uses system sharing immediately');
   await sharing;
@@ -352,11 +351,11 @@ test('one expired download click relabels the original bundle before downloading
   assert.equal(h.calls.render.length, 2);
   assert.equal(h.calls.render[1].live.retained, true);
   assert.equal(h.calls.downloads.length, 1);
-  assert.equal(h.calls.downloads[0], 'marschain-report-2026-10-30-0042.png');
+  assert.equal(h.calls.downloads[0], 'marschain-report-2026-10-30-0042-A.png');
   assert.equal(h.api.state().rendered.bundle.retrieved_at, original.retrieved_at);
   assert.equal(h.api.state().rendered.bundle.live, original.live);
   assert.equal(h.api.state().rendered.bundle.daily, original.daily);
-  assert.match(h.nodes.status.textContent, /^更新暂缓，保留上次完整快照。/);
+  assert.match(h.nodes.status.textContent, /^实时快照沿用上次有效数据。/);
 });
 
 test('expired sharing prepares a retained Blob first and preserves native activation on the next click', async () => {
@@ -408,7 +407,7 @@ test('no prior complete image plus a waiting response stays non-exportable', asy
 });
 
 test('a retained response with missing core data never becomes the local complete cache', async () => {
-  for (const key of ['totalPower', 'perCoin', 'oneYiOutput', 'top100Share', 'burned', 'snapshotTimeText', 'snapshotUtcText']) {
+  for (const key of ['totalPower', 'top100Share', 'top100HolderShare', 'snapshotTimeText', 'snapshotUtcText']) {
     const h = harness(model());
     h.setBundle(model({ [key]: '待补齐' }), { state: 'retained', retainedAt: SECOND });
     assert.equal(await h.api.generate(), false, key);
@@ -436,7 +435,7 @@ test('every report open defaults to Chinese regardless of website language or pr
     await flush();
     assert.equal(h.api.state().language, 'zh');
     assert.equal(h.api.state().rendered.language, 'zh');
-    assert.equal(h.displayed().height, 1776);
+    assert.equal(h.displayed().height, 1860);
     for (const button of h.languages) {
       assert.equal(button.attributes['aria-pressed'], String(button.dataset.posterLanguage === 'zh'));
       assert.equal(button.disabled, false);
@@ -453,10 +452,10 @@ test('every report open defaults to Chinese regardless of website language or pr
     assert.equal(h.nodes.download.disabled, true);
     await flush();
     assert.equal(h.api.state().rendered.language, 'zh');
-    assert.equal(h.displayed().height, 1776);
+    assert.equal(h.displayed().height, 1860);
     assert.equal(h.displayed().hidden, false);
     assert.equal(await h.api.download(), true);
-    assert.equal(h.calls.downloads.at(-1), 'marschain-report-2026-10-30-0042.png');
+    assert.equal(h.calls.downloads.at(-1), 'marschain-report-2026-10-30-0042-A.png');
     assert.equal(h.calls.shares.length, 0, 'opening and changing language never shares externally');
   }
 });
@@ -471,20 +470,68 @@ test('switching report language translates the same original snapshot after a ne
   assert.equal(h.api.state().rendered.data.live.price, '0.01035');
   assert.equal(h.api.state().rendered.data.live.snapshotTimeText, '2026-10-30 00:42');
   assert.equal(h.api.state().rendered.language, 'en');
-  assert.equal(h.displayed().height, 1840);
+  assert.equal(h.displayed().height, 1860);
   assert.equal(h.calls.prepareLanguages.at(-1), 'en');
   assert.equal(h.calls.renderLanguages.at(-1), 'en');
   assert.equal(h.calls.build.at(-1).language, 'en');
   assert.equal(await h.api.download(), true);
-  assert.equal(h.calls.downloads.at(-1), 'marschain-report-2026-10-30-0042-en.png');
+  assert.equal(h.calls.downloads.at(-1), 'marschain-report-2026-10-30-0042-en-A.png');
   await h.api.share();
-  assert.equal(h.calls.shares.at(-1).files[0].name, 'marschain-report-2026-10-30-0042-en.png');
+  assert.equal(h.calls.shares.at(-1).files[0].name, 'marschain-report-2026-10-30-0042-en-A.png');
   assert.equal(h.calls.shares.at(-1).title, 'MarsChain Report');
   assert.equal(await h.api.changeLanguage('zh'), true);
   assert.equal(h.api.state().rendered.bundle, original);
-  assert.equal(h.displayed().height, 1776);
-  assert.equal(h.api.state().rendered.filename, 'marschain-report-2026-10-30-0042.png');
+  assert.equal(h.displayed().height, 1860);
+  assert.equal(h.api.state().rendered.filename, 'marschain-report-2026-10-30-0042-A.png');
   assert.equal(h.nodes.download.textContent, '下载图片');
+});
+
+test('switching report version preserves evidence and exports the selected image until reopen', async () => {
+  const h = harness(model());
+  h.modal.hidden = true;
+  h.api.open();
+  await flush();
+  const original = h.api.state().rendered.bundle;
+  assert.equal(h.api.state().version, 'A');
+  assert.deepEqual([h.displayed().width, h.displayed().height], [1560, 1860]);
+  assert.equal(h.versions[0].attributes['aria-pressed'], 'true');
+  h.setBundle(model({ price: '9.99999' }));
+  assert.equal(await h.api.changeVersion('B'), true);
+  assert.equal(h.api.state().rendered.bundle, original);
+  assert.deepEqual([h.displayed().width, h.displayed().height], [1024, 1750]);
+  assert.equal(h.versions[1].attributes['aria-pressed'], 'true');
+  assert.equal(await h.api.download(), true);
+  assert.equal(h.calls.downloads.at(-1), 'marschain-report-2026-10-30-0042-B.png');
+  assert.equal(await h.api.changeLanguage('en'), true);
+  assert.equal(h.api.state().rendered.bundle, original);
+  assert.equal(h.api.state().rendered.version, 'B');
+  assert.deepEqual([h.displayed().width, h.displayed().height], [1024, 1816]);
+  assert.equal(h.api.state().rendered.filename, 'marschain-report-2026-10-30-0042-en-B.png');
+  h.api.close();
+  h.api.open();
+  await flush();
+  assert.equal(h.api.state().language, 'zh');
+  assert.equal(h.api.state().rendered.version, 'A');
+  assert.equal(h.api.state().rendered.data.live.price, '9.99999');
+  assert.deepEqual(h.calls.renderVersions, ['A', 'B', 'B', 'A']);
+});
+
+test('discarded metrics are optional in A and still required for detailed B', async () => {
+  for (const language of ['zh', 'en', 'ja', 'ko']) {
+    for (const key of DETAILED_ONLY) {
+      const missing = { zh: '待补齐', en: 'Pending', ja: '確認中', ko: '확인 중' }[language];
+      const h = harness(model({ [key]: missing }));
+      const ready = language === 'zh' ? await h.api.generate() : await h.api.changeLanguage(language);
+      assert.equal(ready, true, `${language}: ${key}`);
+      assert.equal(h.api.state().rendered.version, 'A');
+      assert.equal(await h.api.download(), true);
+      assert.equal(await h.api.changeVersion('B'), false, `${language}: ${key}`);
+      assert.equal(h.api.state().exportable, false);
+      assert.equal(h.displayed().hidden, true);
+      assert.equal(await h.api.download(), false);
+      assert.deepEqual(h.calls.renderVersions, ['A']);
+    }
+  }
 });
 
 test('a language change cancels pending preparation and preserves its original valid source bundle', async () => {
@@ -526,7 +573,7 @@ test('a language change discards an older canvas encoding without exposing a mix
   assert.equal(await chinese, false);
   assert.equal(h.displayed(), accepted);
   assert.equal(h.api.state().rendered.language, 'en');
-  assert.equal(h.displayed().height, 1840);
+  assert.equal(h.displayed().height, 1860);
   assert.equal(h.api.state().busy, false);
   assert.equal(h.calls.shares.length, 0);
 });
@@ -585,7 +632,7 @@ test('English retained fallback and browser download fallback preserve language 
   assert.equal(h.calls.renderLanguages.at(-1), 'en');
   await h.api.share();
   assert.equal(h.calls.shares.length, 0);
-  assert.equal(h.calls.downloads.at(-1), 'marschain-report-2026-10-30-0042-en.png');
+  assert.equal(h.calls.downloads.at(-1), 'marschain-report-2026-10-30-0042-en-A.png');
   assert.match(h.nodes.status.textContent, /Image sharing is unavailable/);
   h.api.state().rendered.data.live.addresses = 'Pending';
   assert.equal(await h.api.download(), false);
@@ -600,7 +647,7 @@ test('an expired English share relabels in English and requires a fresh share cl
   assert.equal(h.api.state().rendered.language, 'en');
   assert.equal(h.api.state().rendered.data.live.retained, true);
   assert.equal(h.calls.renderLanguages.at(-1), 'en');
-  assert.equal(h.api.state().rendered.filename, 'marschain-report-2026-10-30-0042-en.png');
+  assert.equal(h.api.state().rendered.filename, 'marschain-report-2026-10-30-0042-en-A.png');
   assert.match(h.nodes.status.textContent, /Click Share Image again/);
   await h.api.share();
   assert.equal(h.calls.shares.length, 1);
@@ -628,6 +675,9 @@ test('the actual model and renderer retain only the label, never replacing sourc
         },
       },
       rows: Array.from({ length: 100 }, () => ({ power: '1' })),
+      holders_summary: { top100_total_wei: '156', share_denominator_wei: '1000', row_count: 100,
+        block_number: 1000, block_hash: `0x${'a'.repeat(64)}`, block_timestamp: SECOND - 20,
+        excluded_systems: true, scope: 'indexed_non_system_addresses' },
     },
     daily: { meta: {
       statistics_window_start_timestamp: end - 86400, statistics_window_end_timestamp: end,
@@ -667,7 +717,8 @@ test('the actual model and renderer retain only the label, never replacing sourc
 
   // Inspect text passed to the actual renderer, not browser pixels or QR output.
   const text = [];
-  window.MarsReportCanvas = { fillRound() {}, fitText(_ctx, value) { text.push(String(value)); }, drawQr() {} };
+  window.MarsReportCanvas = { fillRound() {}, fitText(_ctx, value) { text.push(String(value)); },
+    drawQr() { assert.fail('Version B must no longer draw a QR code'); } };
   class ReadyImage {
     naturalWidth = 4096;
     naturalHeight = 1024;
@@ -690,13 +741,15 @@ test('the actual model and renderer retain only the label, never replacing sourc
   assert.ok(!text.includes('实时快照'));
   assert.ok(text.includes(`快照时间 ${ready.live.snapshotTimeText}（北京时间）`));
   assert.ok(text.includes(ready.daily.rangeText));
+  assert.ok(text.includes('记录每一天的链上变化'));
+  assert.ok(text.includes('www.marschainrank.com'));
   assert.equal(canvas.width, 1024);
-  assert.equal(canvas.height, 1776);
+  assert.equal(canvas.height, 1750);
 });
 
 test('all four languages block missing ready core values before rendering or encoding', async () => {
   for (const language of ['zh', 'en', 'ja', 'ko']) {
-    for (const key of ['totalPower', 'perCoin', 'oneYiOutput', 'top100Share', 'burned', 'snapshotTimeText', 'snapshotUtcText']) {
+    for (const key of ['totalPower', 'top100Share', 'top100HolderShare', 'snapshotTimeText', 'snapshotUtcText']) {
       const missing = { zh: '待补齐', en: 'Pending', ja: '確認中', ko: '확인 중' }[language];
       const h = harness(model({ [key]: missing }));
       const result = language === 'zh' ? await h.api.generate() : await h.api.changeLanguage(language);
@@ -715,12 +768,12 @@ test('Japanese and Korean share, download, fallback and reopen retain language b
     assert.equal(await h.api.changeLanguage(language), true);
     assert.equal(h.api.state().rendered.language, language);
     assert.equal(h.calls.renderLanguages.at(-1), language);
-    assert.equal(h.displayed().height, 1840);
+    assert.equal(h.displayed().height, 1860);
     assert.equal(h.nodes.snapshot.textContent.endsWith(language === 'ja' ? '（UTC）' : ' (UTC)'), true);
     await h.api.share();
-    assert.equal(h.calls.shares.at(-1).files[0].name, `marschain-report-2026-10-30-0042-${language}.png`);
+    assert.equal(h.calls.shares.at(-1).files[0].name, `marschain-report-2026-10-30-0042-${language}-A.png`);
     assert.equal(await h.api.download(), true);
-    assert.equal(h.calls.downloads.at(-1), `marschain-report-2026-10-30-0042-${language}.png`);
+    assert.equal(h.calls.downloads.at(-1), `marschain-report-2026-10-30-0042-${language}-A.png`);
     h.setBundle(model({ price: 'Pending' }));
     assert.equal(await h.api.generate(), true);
     assert.equal(h.api.state().rendered.data.live.retained, true);
@@ -730,7 +783,7 @@ test('Japanese and Korean share, download, fallback and reopen retain language b
     await flush();
     assert.equal(h.api.state().rendered.language, 'zh');
     assert.equal(h.api.state().language, 'zh');
-    assert.equal(h.displayed().height, 1776);
+    assert.equal(h.displayed().height, 1860);
   }
 });
 

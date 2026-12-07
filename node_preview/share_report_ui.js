@@ -4,12 +4,11 @@
   if (window.__marsShareReportUiBound) return;
   window.__marsShareReportUiBound = true;
 
-  const WIDTH = 1024;
-  const HEIGHTS = { zh: 1816, en: 1880, ja: 1880, ko: 1880 };
+  const CLASSIC_HEIGHTS = { zh: 1750, en: 1816, ja: 1816, ko: 1816 };
   const DAY = 86400;
-  const OFFICIAL_FIELDS = ['price', 'highestPrice', 'triggerPrice', 'circulation', 'addresses'];
-  const RETAINED_FIELDS = [...OFFICIAL_FIELDS, 'totalPower', 'perCoin', 'oneYiOutput',
-    'top100Share', 'top100HolderShare', 'burned', 'snapshotTimeText', 'snapshotUtcText'];
+  const LIVE_FIELDS = ['price', 'highestPrice', 'triggerPrice', 'addresses', 'totalPower',
+    'top100Share', 'top100HolderShare', 'snapshotTimeText', 'snapshotUtcText'];
+  const CLASSIC_FIELDS = [...LIVE_FIELDS, 'circulation', 'perCoin', 'oneYiOutput', 'burned'];
   let modal = null;
   let canvas = null;
   let panel = null;
@@ -22,6 +21,7 @@
   let exportable = false;
   let rendered = null;
   let reportLanguage = 'zh';
+  let reportVersion = 'A';
   let activeBundle = null;
 
   const COPY = {
@@ -95,9 +95,13 @@
     },
   };
   Object.assign(COPY, { ja: window.MarsReportLocales.ja.ui, ko: window.MarsReportLocales.ko.ui });
+  const VERSION_COPY = {
+    zh: ['快报版本', '版本 A', '版本 B'], en: ['Report version', 'Version A', 'Version B'],
+    ja: ['速報の版', 'バージョン A', 'バージョン B'], ko: ['리포트 버전', '버전 A', '버전 B'],
+  };
   const selectedLanguage = () => reportLanguage || 'zh';
   const copy = () => COPY[selectedLanguage()];
-  const visibleReport = () => rendered?.language === selectedLanguage() ? rendered : null;
+  const visibleReport = () => rendered?.language === selectedLanguage() && rendered.version === reportVersion ? rendered : null;
   const now = () => Math.floor(Date.now() / 1000);
   const stamp = (value) => {
     if (typeof value !== 'number' && typeof value !== 'string') return null;
@@ -152,7 +156,7 @@
     }
     return bundle;
   };
-  const assertOfficialFields = (data, fields = OFFICIAL_FIELDS) => {
+  const assertLiveFields = (data, fields) => {
     const complete = fields.every((key) => {
       const value = data?.live?.[key];
       if (typeof value === 'number') return Number.isFinite(value);
@@ -166,12 +170,13 @@
     }
     return data;
   };
-  const candidate = (bundle, forceRetained = false, language = selectedLanguage()) => {
+  const candidate = (bundle, forceRetained = false, language = selectedLanguage(), version = reportVersion) => {
     const input = normalizeBundle(bundle, forceRetained);
     // A ready response needs the same complete live frame as a retained one.
     // Otherwise a malformed ready envelope could export a half-filled Chinese
     // picture while the foreign-language renderer correctly refuses it.
-    const data = assertOfficialFields(window.MarsReportData.build(input, { language }), RETAINED_FIELDS);
+    const data = assertLiveFields(window.MarsReportData.build(input, { language }),
+      version === 'A' ? LIVE_FIELDS : CLASSIC_FIELDS);
     if (input.state === 'retained' && data.live.retained !== true) {
       throw new Error('Retained report labelling is unavailable');
     }
@@ -195,10 +200,10 @@
     modal.querySelector('[data-poster-download]').disabled = unavailable;
     modal.querySelector('[data-poster-share]').disabled = unavailable;
     modal.querySelector('[data-poster-refresh]').disabled = busy || sharing;
-    modal.querySelectorAll('[data-poster-language]').forEach((button) => {
+    modal.querySelectorAll('[data-poster-language], [data-poster-version]').forEach((button) => {
       button.disabled = sharing;
     });
-    modal.querySelectorAll('.poster-actions button, [data-poster-language]').forEach((button) => {
+    modal.querySelectorAll('.poster-actions button, [data-poster-language], [data-poster-version]').forEach((button) => {
       button.style.opacity = button.disabled ? '.5' : '';
       button.style.cursor = button.disabled ? 'not-allowed' : '';
     });
@@ -237,8 +242,14 @@
       ['[data-poster-refresh]', c.refresh],
     ]) modal.querySelector(selector).textContent = text;
     modal.querySelector('[data-poster-language-group]').setAttribute('aria-label', c.language);
-    modal.querySelectorAll('[data-poster-language]').forEach((button) => {
-      const selected = button.dataset.posterLanguage === selectedLanguage();
+    const [versionGroup, labelA, labelB] = VERSION_COPY[selectedLanguage()];
+    modal.querySelector('[data-poster-version-group]').setAttribute('aria-label', versionGroup);
+    modal.querySelectorAll('[data-poster-version]').forEach((button) => {
+      button.textContent = button.dataset.posterVersion === 'A' ? labelA : labelB;
+    });
+    modal.querySelectorAll('[data-poster-language], [data-poster-version]').forEach((button) => {
+      const selected = button.dataset.posterVersion
+        ? button.dataset.posterVersion === reportVersion : button.dataset.posterLanguage === selectedLanguage();
       button.setAttribute('aria-pressed', String(selected));
       button.style.background = selected ? '#b9f6ff' : 'transparent';
       button.style.color = selected ? '#07171b' : 'inherit';
@@ -271,8 +282,8 @@
       reject(error);
     }
   });
-  const filename = (data, language = selectedLanguage(), bundle) => {
-    const suffix = language === 'zh' ? '' : `-${language}`;
+  const filename = (data, language = selectedLanguage(), bundle, version) => {
+    const suffix = (language === 'zh' ? '' : `-${language}`) + (version ? `-${version}` : '');
     const snapshot = String(data?.live?.snapshotTimeText || '');
     const parts = snapshot.match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/);
     if (parts) {
@@ -298,8 +309,11 @@
     if (busy || sharing || !modal || modal.hidden) return false;
     const token = ++operation;
     const language = selectedLanguage();
+    const version = reportVersion;
     const c = COPY[language];
-    const renderer = window.MarsReportRenderers[language];
+    const renderer = version === 'A' ? window.MarsBriefCompactRenderers?.[language] : window.MarsReportRenderers?.[language];
+    const width = version === 'A' ? renderer?.width : 1024;
+    const height = version === 'A' ? renderer?.height : CLASSIC_HEIGHTS[language];
     busy = true;
     exportable = false;
     syncControls();
@@ -312,14 +326,14 @@
         throw new Error('Report image is unavailable');
       }
       const select = () => {
-        if (options.bundle) return candidate(options.bundle, options.forceRetained === true, language);
+        if (options.bundle) return candidate(options.bundle, options.forceRetained === true, language, version);
         try {
-          return candidate(readBundle(), false, language);
+          return candidate(readBundle(), false, language, version);
         } catch (error) {
           // A failed response cannot overwrite the last complete in-memory
           // image. Revalidate its whole original bundle before retaining it.
           if (rendered) {
-            try { return candidate(rendered.bundle, true, language); } catch (_) { /* Keep the current failure. */ }
+            try { return candidate(rendered.bundle, true, language, version); } catch (_) { /* Keep the current failure. */ }
           }
           throw error;
         }
@@ -335,7 +349,7 @@
       activeBundle = chosen.bundle;
       const staged = document.createElement('canvas');
       renderer.render(staged, chosen.data);
-      if (staged.width !== WIDTH || staged.height !== HEIGHTS[language]) {
+      if (staged.width !== width || staged.height !== height) {
         throw new Error('Report image size is unavailable');
       }
       let blob = await canvasBlob(staged);
@@ -344,7 +358,7 @@
       if (afterEncoding.state !== chosen.bundle.state) {
         // Crossing the freshness/day boundary during encoding must not leave
         // an export labelled live. Draw the retained title before committing.
-        chosen = candidate(afterEncoding, false, language);
+        chosen = candidate(afterEncoding, false, language, version);
         renderer.render(staged, chosen.data);
         blob = await canvasBlob(staged);
         if (token !== operation || modal.hidden) return false;
@@ -356,7 +370,7 @@
       staged.setAttribute('aria-label', c.image);
       canvas.replaceWith(staged);
       canvas = staged;
-      rendered = { ...chosen, language, blob, filename: filename(chosen.data, language, chosen.bundle) };
+      rendered = { ...chosen, language, version, blob, filename: filename(chosen.data, language, chosen.bundle, version) };
       exportable = true;
       syncMeta();
       showImage(true);
@@ -384,9 +398,9 @@
     }
   };
 
-  const changeLanguage = (language) => {
-    if (!['zh', 'en', 'ja', 'ko'].includes(language) || language === selectedLanguage() || sharing) return false;
-    // A language choice translates the same verified snapshot, including its
+  const changeSelection = (language, version) => {
+    if (sharing || (language === selectedLanguage() && version === reportVersion)) return false;
+    // Both choices reuse the same verified snapshot, including its
     // original data clocks. It must not silently adopt a newer live response.
     const original = rendered?.bundle || activeBundle;
     operation += 1;
@@ -394,17 +408,21 @@
     activeBundle = null;
     exportable = false;
     reportLanguage = language;
+    reportVersion = version;
     syncLanguage();
     showImage(Boolean(visibleReport()));
     syncControls();
     return generate(original ? { bundle: original } : {});
   };
+  const changeLanguage = (language) => ['zh', 'en', 'ja', 'ko'].includes(language)
+    && changeSelection(language, reportVersion);
+  const changeVersion = (version) => ['A', 'B'].includes(version) && changeSelection(selectedLanguage(), version);
 
   const readyForExport = () => {
     if (busy || sharing || !exportable || !visibleReport()) return false;
     try {
-      assertOfficialFields(rendered.data);
-      const checked = candidate(rendered.bundle, false, rendered.language);
+      assertLiveFields(rendered.data, rendered.version === 'A' ? LIVE_FIELDS : CLASSIC_FIELDS);
+      const checked = candidate(rendered.bundle, false, rendered.language, rendered.version);
       return checked.bundle.state === 'retained' && rendered.data.live.retained !== true ? 'retain' : true;
     } catch (error) {
       exportable = false;
@@ -493,6 +511,15 @@
     modal.className = 'poster-modal';
     modal.hidden = true;
     modal.innerHTML = `
+      <style>
+        @media (max-width: 720px) {
+          .poster-modal .poster-copy { display: contents; }
+          .poster-modal .poster-head { grid-row: 1; }
+          .poster-modal [data-poster-language-group] { grid-row: 2; margin: 0 !important; }
+          .poster-modal [data-poster-version-group] { grid-row: 3; margin: 0 !important; }
+          .poster-modal .poster-preview { grid-row: 4; }
+        }
+      </style>
       <section class="poster-panel" role="dialog" aria-modal="true" aria-labelledby="marsReportTitle" aria-describedby="marsReportScope" tabindex="-1">
         <div class="poster-preview">
           <canvas data-poster-canvas hidden></canvas>
@@ -508,6 +535,10 @@
             <button type="button" data-poster-language="en" aria-pressed="false" style="font:inherit;font-size:13px;line-height:1.3;padding:6px 12px;border:1px solid #507074;border-radius:7px;background:transparent;color:inherit;cursor:pointer">English</button>
             <button type="button" data-poster-language="ja" aria-pressed="false" style="font:inherit;font-size:13px;line-height:1.3;padding:6px 12px;border:1px solid #507074;border-radius:7px;background:transparent;color:inherit;cursor:pointer">日本語</button>
             <button type="button" data-poster-language="ko" aria-pressed="false" style="font:inherit;font-size:13px;line-height:1.3;padding:6px 12px;border:1px solid #507074;border-radius:7px;background:transparent;color:inherit;cursor:pointer">한국어</button>
+          </div>
+          <div data-poster-version-group role="group" style="display:flex;gap:6px;flex-wrap:wrap;margin:12px 0">
+            <button type="button" data-poster-version="A" aria-pressed="false" style="font:inherit;font-size:13px;line-height:1.3;padding:6px 12px;border:1px solid #507074;border-radius:7px;background:transparent;color:inherit;cursor:pointer"></button>
+            <button type="button" data-poster-version="B" aria-pressed="false" style="font:inherit;font-size:13px;line-height:1.3;padding:6px 12px;border:1px solid #507074;border-radius:7px;background:transparent;color:inherit;cursor:pointer"></button>
           </div>
           <p id="marsReportScope" data-poster-scope></p>
           <ul class="poster-meta">
@@ -534,6 +565,7 @@
       else if (target?.closest('[data-poster-share]')) void share();
       else if (target?.closest('[data-poster-refresh]')) void generate();
       else if (target?.closest('[data-poster-language]')) void changeLanguage(target.closest('[data-poster-language]').dataset.posterLanguage);
+      else if (target?.closest('[data-poster-version]')) void changeVersion(target.closest('[data-poster-version]').dataset.posterVersion);
     });
   };
   const open = (trigger) => {
@@ -542,6 +574,7 @@
     lastTrigger = trigger || document.activeElement;
     previousOverflow = document.body.style.overflow;
     reportLanguage = 'zh';
+    reportVersion = 'A';
     syncLanguage();
     if (!visibleReport()) {
       exportable = false;

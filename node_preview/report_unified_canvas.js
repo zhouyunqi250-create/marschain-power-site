@@ -1,9 +1,9 @@
 /* One poster, two time scopes: current snapshot above, settled statistics below. */
 (() => {
   'use strict';
-  const {fillRound,fitText,drawQr}=window.MarsReportCanvas;
+  const {fillRound,fitText}=window.MarsReportCanvas;
   const FONT='"PingFang SC", "Microsoft YaHei", sans-serif';
-  const PALETTE={bg:'#0b1722',heading:'#f5f6f2',ink:'#f1f1ed',muted:'#9baebb',accent:'#becbd2',line:'#afcbd624'};
+  const PALETTE={bg:'#0b1722',heading:'#f5f6f2',ink:'#f1f1ed',muted:'#9baebb',line:'#afcbd624'};
   let artwork=null,artPromise=null;
   const prepare=()=>{
     if(artPromise)return artPromise;
@@ -35,9 +35,9 @@
   const render=(canvas,data)=>{
     const l=data.live,d=data.daily;
     const C=PALETTE;
-    canvas.width=1024;canvas.height=1816;
+    canvas.width=1024;canvas.height=1750;
     const ctx=canvas.getContext('2d');
-    ctx.fillStyle=C.bg;ctx.fillRect(0,0,1024,1816);
+    ctx.fillStyle=C.bg;ctx.fillRect(0,0,canvas.width,canvas.height);
     const glow=ctx.createRadialGradient(1000,0,5,1000,0,850);
     glow.addColorStop(0,'#a5e6d522');glow.addColorStop(1,'#a5e6d500');
     ctx.fillStyle=glow;ctx.fillRect(0,0,1024,900);
@@ -141,11 +141,9 @@
       if(i===0)line(76,y+63,948,y+63);
     });
 
-    line(48,1454,976,1454);
-    text('记录每一天的链上变化。',48,1540,24,C.muted,400);
-    text('www.marschainrank.com',48,1582,20,C.muted,400);
-    drawQr(ctx,832,1480,144);
-    text('扫码观看实时数据',904,1650,18,C.accent,400,'center',144);
+    fillRound(ctx,48,1479,928,111,12,'#122c37','#91c5c761');
+    text('记录每一天的链上变化',74,1520,22,'#bbd9df',500);
+    text('www.marschainrank.com',72,1568,48,'#ecffff',700);
     ctx.restore();
     ctx.restore();
     return canvas;

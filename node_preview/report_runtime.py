@@ -12,7 +12,7 @@ REPORT_SOURCES = (
     Path(__file__), ROOT / "share_report.py", ROOT / "share_report_helpers.js",
     ROOT / "report_locales.js",
     ROOT / "report_daily_live_data.js", ROOT / "report_unified_canvas.js",
-    ROOT / "report_english_canvas.js",
+    ROOT / "report_english_canvas.js", ROOT / "report_compact_canvas.js",
     ROOT / "share_report_ui.js", ARTWORK,
 )
 
@@ -35,6 +35,7 @@ def report_runtime(*, include_ui: bool = True) -> str:
     parts.extend((ROOT / name).read_text(encoding="utf-8") for name in (
         "share_report_helpers.js", "report_locales.js", "report_daily_live_data.js"))
     parts.extend(renderers)
+    parts.append((ROOT / "report_compact_canvas.js").read_text(encoding="utf-8"))
     if include_ui:
         parts.append((ROOT / "share_report_ui.js").read_text(encoding="utf-8"))
     parts.append("})();")

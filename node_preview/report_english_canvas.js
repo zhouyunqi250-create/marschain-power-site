@@ -1,9 +1,9 @@
 /* Localized MarsChain briefs. One renderer, shared artwork, verified UTC data. */
 (() => {
   'use strict';
-  const {fillRound,drawQr}=window.MarsReportCanvas;
+  const {fillRound}=window.MarsReportCanvas;
   const C={bg:'#0b1722',ink:'#f1f1ed',white:'#f5f6f2',muted:'#9baebb',
-    soft:'#7e96a6',mint:'#83ccc3',line:'#afcbd624'};
+    mint:'#83ccc3',line:'#afcbd624'};
   let artwork=null,artPromise=null;
   const prepare=()=>{
     if(artPromise)return artPromise;
@@ -25,9 +25,9 @@
     if(!required.every(key=>typeof l[key]==='string'&&l[key].trim()!==''&&l[key]!==dictionary.missing)){
       throw new Error(L.incomplete);
     }
-    canvas.width=1024;canvas.height=1880;
+    canvas.width=1024;canvas.height=1816;
     const ctx=canvas.getContext('2d');
-    ctx.fillStyle=C.bg;ctx.fillRect(0,0,1024,1880);
+    ctx.fillStyle=C.bg;ctx.fillRect(0,0,canvas.width,canvas.height);
     const text=(s,x,y,size=24,color=C.ink,weight=400,width=872,align='left')=>{
       const content=String(s??dictionary.missing);ctx.fillStyle=color;ctx.textAlign=align;
       let fitted=size;
@@ -132,12 +132,11 @@
       if(p.state&&p.state!==p.rangeText)text(p.state,948,y+58,16,C.muted,400,260,'right');
       if(i===0)line(y+79);
     });
-    const footer=dailyTop+dailyHeight+30;line(footer,48,976);
-    text(L.footer,48,footer+79,23,C.muted,400,720);
-    text('www.marschainrank.com',48,footer+120,20,C.muted,400,700);
-    text(L.units,48,footer+161,16,C.soft,400,720);
-    drawQr(ctx,832,footer+27,144);
-    text(L.qr,904,footer+197,17,'#becbd2',400,180,'center');
+    const footer=dailyTop+dailyHeight+30;
+    fillRound(ctx,48,footer,928,137,12,'#122c37','#91c5c761');
+    text(L.footer,74,footer+38,22,'#bbd9df',500,872);
+    text('www.marschainrank.com',72,footer+89,48,'#ecffff',700,872);
+    text(L.units,74,footer+118,16,'#bbd9df',400,872);
     return canvas;
   };
   const localized=language=>Object.freeze({
