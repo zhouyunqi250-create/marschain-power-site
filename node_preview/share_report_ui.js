@@ -347,19 +347,27 @@
       // A source update or the Beijing 08:00 boundary can occur while assets load.
       let chosen = select();
       activeBundle = chosen.bundle;
-      const staged = document.createElement('canvas');
-      renderer.render(staged, chosen.data);
-      if (staged.width !== width || staged.height !== height) {
-        throw new Error('Report image size is unavailable');
-      }
+      const renderPoster = (selected) => {
+        const base = document.createElement('canvas');
+        renderer.render(base, selected.data);
+        if (base.width !== width || base.height !== height) {
+          throw new Error('Report image size is unavailable');
+        }
+        const season = selected.bundle.season;
+        if (typeof window.MarsSeasonReport?.draw !== 'function'
+          || season?.snapshot !== stamp(selected.bundle.live.meta.generated_at)) return base;
+        const image = window.MarsSeasonReport.draw(document.createElement('canvas'), base, season, language, version, now());
+        if (image !== base) image.dataset.posterSeason = String(season.target);
+        return image;
+      };
+      let staged = renderPoster(chosen);
       let blob = await canvasBlob(staged);
       if (token !== operation || modal.hidden) return false;
       const afterEncoding = normalizeBundle(chosen.bundle);
-      if (afterEncoding.state !== chosen.bundle.state) {
-        // Crossing the freshness/day boundary during encoding must not leave
-        // an export labelled live. Draw the retained title before committing.
+      if (afterEncoding.state !== chosen.bundle.state || now() >= Number(staged.dataset.posterSeason ?? Infinity)) {
+        // The snapshot may age or the countdown may reach zero during encoding.
         chosen = candidate(afterEncoding, false, language, version);
-        renderer.render(staged, chosen.data);
+        staged = renderPoster(chosen);
         blob = await canvasBlob(staged);
         if (token !== operation || modal.hidden) return false;
       }
@@ -370,7 +378,8 @@
       staged.setAttribute('aria-label', c.image);
       canvas.replaceWith(staged);
       canvas = staged;
-      rendered = { ...chosen, language, version, blob, filename: filename(chosen.data, language, chosen.bundle, version) };
+      rendered = { ...chosen, language, version, blob, seasonTarget: stamp(staged.dataset.posterSeason),
+        filename: filename(chosen.data, language, chosen.bundle, version) };
       exportable = true;
       syncMeta();
       showImage(true);
@@ -423,7 +432,8 @@
     try {
       assertLiveFields(rendered.data, rendered.version === 'A' ? LIVE_FIELDS : CLASSIC_FIELDS);
       const checked = candidate(rendered.bundle, false, rendered.language, rendered.version);
-      return checked.bundle.state === 'retained' && rendered.data.live.retained !== true ? 'retain' : true;
+      if (checked.bundle.state === 'retained' && rendered.data.live.retained !== true) return 'retain';
+      return rendered.seasonTarget !== null && now() >= rendered.seasonTarget ? 'refresh' : true;
     } catch (error) {
       exportable = false;
       syncControls();
@@ -435,9 +445,9 @@
   const download = async () => {
     const eligible = readyForExport();
     if (!eligible) return false;
-    if (eligible === 'retain') {
+    if (eligible !== true) {
       const original = rendered.bundle;
-      if (!await generate({ bundle: original, forceRetained: true }) || readyForExport() !== true) return false;
+      if (!await generate({ bundle: original, forceRetained: eligible === 'retain' }) || readyForExport() !== true) return false;
     }
     let url = null;
     let anchor = null;
@@ -462,10 +472,10 @@
   const share = async () => {
     const eligible = readyForExport();
     if (!eligible) return;
-    if (eligible === 'retain') {
+    if (eligible !== true) {
       // Preparing a newly labelled image uses asynchronous canvas work. Do not
       // spend the click's native-share activation on that work or auto-share it.
-      if (await generate({ bundle: rendered.bundle, forceRetained: true })) imageStatus(copy().shareAgain, '');
+      if (await generate({ bundle: rendered.bundle, forceRetained: eligible === 'retain' })) imageStatus(copy().shareAgain, '');
       return;
     }
     let file = null;

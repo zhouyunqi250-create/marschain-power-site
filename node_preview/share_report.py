@@ -19,6 +19,7 @@ import tempfile
 import time
 from typing import Callable, Iterator
 
+from node_preview.christmas import TARGET_TIMESTAMP, christmas_forecast, oracle_burn_forecast
 from node_preview.holder_ranking import validate_public_snapshot
 from node_preview.official_homepage import DAILY_CANDLE_BASIS
 
@@ -34,12 +35,13 @@ _UNSIGNED_DECIMAL = re.compile(r"(?:0|[1-9][0-9]{0,95})\Z")
 _NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?\Z", re.IGNORECASE)
 _ARCHIVE_NAME = re.compile(r"[0-9]{8}-0800\Z")
 
-# These are the only live scalar inputs read by report_daily_live_data.js.
+# The two optional emission inputs keep the forecast bound to this live snapshot.
 LIVE_FIELDS = (
     "generated_at", "network_total_power", "network_total_burned_tokens",
     "explorer_total_addresses", "network_current_price", "network_highest_price",
     "network_total_circulation_tokens", "power_required_per_mars_daily",
     "emission_model_status", "emission_reference_block", "emission_reference_timestamp",
+    "emission_model_version", "emission_block_reward_wei",
 )
 DAILY_FIELDS = (
     "statistics_window_start_timestamp", "statistics_window_end_timestamp",
@@ -533,6 +535,29 @@ def _canonical(value: dict) -> bytes:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
 
 
+def _with_season(bundle: dict, now: int) -> dict:
+    """Derive both burn rates from the report's own checked snapshot."""
+    meta = bundle["live"]["meta"]
+    snapshot = _integer(meta.get("generated_at"))
+    if now >= TARGET_TIMESTAMP or snapshot is None or not 0 < snapshot < TARGET_TIMESTAMP:
+        return bundle
+    circulation = meta["preview_metric_sources"].get("network_total_circulation_tokens", {})
+    fetched = _integer(circulation.get("fetched_at"))
+    if fetched is None or not 0 <= snapshot - fetched <= 300:
+        return bundle
+    christmas = christmas_forecast(meta)
+    current = oracle_burn_forecast(meta)
+    if christmas["state"] != "ready" or current["state"] != "ready":
+        return bundle
+    christmas_rate = christmas["burn_per_power"]
+    current_rate = current["burn_per_power"]
+    if not (math.isfinite(christmas_rate) and christmas_rate > 0
+            and math.isfinite(current_rate) and current_rate > 0):
+        return bundle
+    return {**bundle, "season": {"target": TARGET_TIMESTAMP, "snapshot": snapshot,
+                                 "christmasRate": christmas_rate, "currentRate": current_rate}}
+
+
 def _read_regular(path: Path, maximum: int) -> dict:
     # O_NOFOLLOW closes the lstat/open symlink race. Keep input bounded even if
     # a different publisher atomically replaces the file while it is being read.
@@ -600,7 +625,11 @@ def _last_complete(root: Path, now: int) -> dict | None:
         if any(path.is_symlink() or not path.is_dir() for path in (root, site, data)):
             return None
         latest = _read_regular(data / "latest.json", MAX_PUBLIC_BYTES)
-        bundle = _complete(latest.get("share_report"), now)
+        public = latest.get("share_report")
+        if isinstance(public, dict) and "season" in public:
+            # Recompute derived values on return. Never trust or cache them.
+            public = {key: value for key, value in public.items() if key != "season"}
+        bundle = _complete(public, now)
         if "holders_summary" not in bundle["live"]:
             raise ValueError("Legacy report has no holder aggregate")
         try:
@@ -708,5 +737,9 @@ def build_share_report(root: Path, payload: dict, *, cache_root: Path | None = N
         except Exception:
             # Disk errors do not block a verified public report.
             pass
-        return public
+        # Forecast availability cannot block an independently verified report.
+        try:
+            return _with_season(public, now)
+        except (ValueError, TypeError, ArithmeticError, OSError):
+            return public
     return waiting
