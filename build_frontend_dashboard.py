@@ -4254,10 +4254,10 @@ def build_html(payload: dict) -> str:  # type: ignore[no-redef]
       </article>
     """
     equation_cards = """
-      <article class="fcard reveal"><label>本期机制系数<span>算力倍增</span></label><strong>20x</strong><small>依据本期已确认公开规则；后续期次以官方公告为准。</small></article>
+      <article class="fcard reveal"><label>圣诞机制系数<span>算力倍增</span></label><strong>40x</strong><small>圣诞方程预计倍数，实际以链上生效为准。</small></article>
       <article class="fcard reveal"><label>执行周期<span>单轮</span></label><strong>8 天</strong><small>机制参考窗口，具体执行时间以官方公告为准。</small></article>
       <article class="fcard reveal"><label>销毁比例<span>流通量</span></label><strong>35%</strong><small>机制参考比例，具体执行以本期官方规则为准。</small></article>
-      <article class="fcard reveal"><label>预言机方程式<span>活动倒计时</span></label><strong class="oracle-countdown-value" data-oracle-countdown>--天 --:--:--</strong><small data-oracle-countdown-note>开启算力新周期 · 截止时间：2026年10月21日 GMT+8 08:00</small></article>
+      <article class="fcard reveal"><label>圣诞方程式<span>开启倒计时</span></label><strong class="oracle-countdown-value" data-oracle-countdown>--天 --:--:--</strong><small data-oracle-countdown-note>预计开启 · 2026年12月25日 北京时间 08:00</small></article>
     """
     burn_estimate = _build_burn_estimate(meta)
     burn_calculator = _build_burn_calculator(burn_estimate) + _build_christmas_forecast(meta)
@@ -5025,38 +5025,38 @@ ORACLE_COUNTDOWN_JS = r"""
 (() => {
   const nodes = Array.from(document.querySelectorAll('[data-oracle-countdown]'));
   if (!nodes.length) return;
-  const deadline = Date.parse('2026-10-21T08:00:00+08:00');
+  const deadline = Date.parse('2026-12-25T08:00:00+08:00');
   const pad = (value) => String(value).padStart(2, '0');
   // Keep the Chinese source separate from the rendered language. Once a cycle
   // has ended, an unchanged timer must not rewrite and retranslate the page
   // every second merely because the visible text is now Japanese or Korean.
   const sourceValues = new WeakMap();
+  const accessibleValues = new WeakMap();
   const setSourceText = (node, value) => {
     if (sourceValues.get(node) === value) return;
     sourceValues.set(node, value);
     node.textContent = value;
   };
   const update = () => {
-    const remaining = Math.max(0, deadline - Date.now());
-    const days = Math.floor(remaining / 86400000);
-    const hours = Math.floor((remaining % 86400000) / 3600000);
-    const minutes = Math.floor((remaining % 3600000) / 60000);
-    const seconds = Math.floor((remaining % 60000) / 1000);
-    const isEnglish = false; // Chinese source copy is localized by the preview language layer.
-    const value = remaining > 0 ? `${days}${isEnglish ? 'd' : '天'} ${pad(hours)}:${pad(minutes)}:${pad(seconds)}` : (isEnglish ? 'Cycle ended' : '本期已结束');
+    const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    const days = Math.floor(remaining / 86400);
+    const hours = Math.floor((remaining % 86400) / 3600);
+    const minutes = Math.floor((remaining % 3600) / 60);
+    const seconds = remaining % 60;
+    const value = remaining > 0 ? `${days}天 ${pad(hours)}:${pad(minutes)}:${pad(seconds)}` : '参考时间已到';
+    const accessible = remaining > 0 ? `剩余${days}天${hours}小时${minutes}分${seconds}秒` : '参考时间已到';
     nodes.forEach((node) => {
       setSourceText(node, value);
       node.classList.toggle('is-ended', remaining <= 0);
-      node.setAttribute('aria-label', remaining <= 0 ? (isEnglish ? 'This cycle has ended' : '本期已结束') : isEnglish
-        ? `${days} days ${hours} hours ${minutes} minutes ${seconds} seconds remaining`
-        : `剩余${days}天${hours}小时${minutes}分${seconds}秒`);
+      if (accessibleValues.get(node) !== accessible) {
+        accessibleValues.set(node, accessible);
+        node.setAttribute('aria-label', accessible);
+      }
     });
     document.querySelectorAll('[data-oracle-countdown-note]').forEach((node) => {
       setSourceText(node, remaining > 0
-        ? (isEnglish
-          ? 'Next power cycle starts · Deadline: Oct 21, 2026, 08:00 GMT+8'
-          : '开启算力新周期 · 截止时间：2026年10月21日 GMT+8 08:00')
-        : (isEnglish ? 'The next power cycle is starting' : '算力新周期启动时间已到'));
+        ? '预计开启 · 2026年12月25日 北京时间 08:00'
+        : '参考开启时间已到，实际以链上生效为准。');
     });
   };
   update();
@@ -6368,7 +6368,7 @@ LANGUAGE_TOGGLE_JS = (Path(__file__).parent / "node_preview" / "website_locale.j
     "支持 1亿、5亿、1000万 或纯数字。": "Use 100M, 500M, 10M or a number.",
     "请输入有效算力": "Enter valid power",
 
-    "本期倒计时已结束 · 等待官方公布下一期": "This countdown has ended; awaiting the next official cycle",
+    "参考开启时间已到，实际以链上生效为准。": "Reference start time reached. Actual activation follows on-chain status.",
     "全网总算力与每日新增算力按日期联动展示。": "Separate charts for total power and daily power change.",
     "流通量、累计销毁、日销毁币量按日期联动展示。": "Separate charts for circulation, cumulative burns and daily burns.",
     "每日产币量、单币日需算力、1亿算力产出按日期联动展示。": "Separate charts for daily emission and estimated power output.",
@@ -6378,12 +6378,12 @@ LANGUAGE_TOGGLE_JS = (Path(__file__).parent / "node_preview" / "website_locale.j
     "已补入旧站完整统计窗口的历史记录，按北京时间08:00截止日期展示。": "Historical records from complete statistics windows on the previous site have been restored, labelled by their 08:00 Beijing-time closing dates.",
     "旧记录按当时实际区块统计区间展示；新记录按北京时间08:00日结，跨期变化需留意口径差异。": "Older records use the actual block ranges counted at the time. New records close at 08:00 Beijing time; allow for methodology differences across the transition.",
 
-    "本期机制系数": "Cycle Reference Factor",
-    "依据本期已确认公开规则；后续期次以官方公告为准。": "Reference rules for the confirmed cycle. Future cycles follow official announcements.",
+    "圣诞机制系数": "Christmas Reference Multiplier",
+    "圣诞方程预计倍数，实际以链上生效为准。": "Projected Christmas multiplier. Actual activation follows on-chain status.",
     "机制参考窗口，具体执行时间以官方公告为准。": "Reference window. Actual timing follows official announcements.",
     "机制参考比例，具体执行以本期官方规则为准。": "Reference ratio. Execution follows official rules for this cycle.",
-    "本期已结束": "Cycle ended",
-    "活动倒计时": "Cycle Countdown",
+    "参考时间已到": "Start time reached",
+    "开启倒计时": "Start Countdown",
     "暂无可用历史": "No history available",
     "暂无数据": "No data",
     "各指标最新完整采样": "Latest complete sample for each metric",
@@ -6450,13 +6450,13 @@ LANGUAGE_TOGGLE_JS = (Path(__file__).parent / "node_preview" / "website_locale.j
     '方程膨胀系数': 'Equation Expansion Factor',
     '展示 MarsChain 双方程机制中的公开膨胀参数，帮助理解算力倍增、周期与销毁比例。': 'Shows public expansion parameters in the MarsChain dual-equation mechanism, including power multiplier, period, and burn ratio.',
     '当前起始系数': 'Starting Factor',
-    '本期机制系数': 'Cycle Reference Factor',
-    '预言机方程式': 'Oracle Equation',
-    '活动倒计时': 'Cycle Countdown',
-    '开启算力新周期 · 截止时间：2026年10月21日 GMT+8 08:00': 'Next power cycle starts · Deadline: Oct 21, 2026, 08:00 GMT+8',
+    '圣诞机制系数': 'Christmas Reference Multiplier',
+    '圣诞方程式': 'Christmas Equation',
+    '开启倒计时': 'Start Countdown',
+    '预计开启 · 2026年12月25日 北京时间 08:00': 'Expected start · Dec 25, 2026, 08:00 Beijing time',
     '算力倍增': 'Power Multiplier',
     '官方机制说明中的方程膨胀起始倍数。': 'Starting expansion multiplier in the official mechanism notes.',
-    '依据本期已确认公开规则；后续期次以官方公告为准。': 'Reference rules for the confirmed cycle. Future cycles follow official announcements.',
+    '圣诞方程预计倍数，实际以链上生效为准。': 'Projected Christmas multiplier. Actual activation follows on-chain status.',
     '上限': 'Cap',
     '方程膨胀系数逐级放大时的公开说明上限。': 'Published cap for the stepped equation expansion factor.',
     '执行周期': 'Execution Period',
@@ -7144,14 +7144,14 @@ def build_mobile_html(payload: dict) -> str:
     growth_cards = _build_mobile_metric_cards(mobile_metric_items[6:], start_index=6)
     equation_cards = _build_mobile_flow_cards(
         [
-            ("本期机制系数", "算力倍增", "20x", "依据本期已确认公开规则；后续期次以官方公告为准。"),
+            ("圣诞机制系数", "算力倍增", "40x", "圣诞方程预计倍数，实际以链上生效为准。"),
             ("执行周期", "单轮", "8 天", "机制参考窗口，具体执行时间以官方公告为准。"),
             ("销毁比例", "流通量", "35%", "机制参考比例，具体执行以本期官方规则为准。"),
         ]
     ) + (
-        '<article class="m-flow-card m-reveal"><label>预言机方程式<span>活动倒计时</span></label>'
+        '<article class="m-flow-card m-reveal"><label>圣诞方程式<span>开启倒计时</span></label>'
         '<strong class="oracle-countdown-value" data-oracle-countdown>--天 --:--:--</strong>'
-        '<small data-oracle-countdown-note>开启算力新周期 · 截止时间：2026年10月21日 GMT+8 08:00</small></article>'
+        '<small data-oracle-countdown-note>预计开启 · 2026年12月25日 北京时间 08:00</small></article>'
     )
     burn_estimate = _build_burn_estimate(meta)
     burn_calculator = _build_burn_calculator(burn_estimate, mobile=True) + _build_christmas_forecast(meta)

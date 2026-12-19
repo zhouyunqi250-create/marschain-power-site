@@ -927,9 +927,6 @@ def _adapt_html(html: str, *, mobile: bool, power_note: str, public_meta: dict, 
     html = _once(html, dynamic_marker, dynamic_marker + dynamic_extra)
     html = html.replace("数据已加载 · 北京时间 08:00 每日采集", "每分钟刷新 · 每日 08:00 统计")
     html = html.replace("全网算力、钱包地址", "全网算力指标、已发现地址")
-    # Accurate expired state: do not claim a new cycle occurred from a clock alone.
-    html = _once(html, "算力新周期启动时间已到", "本期倒计时已结束 · 等待官方公布下一期")
-    html = _once(html, "The next power cycle is starting", "This countdown has ended; awaiting the next official cycle")
     html = _once(html, "</body>", '<script src="/live_preview.js" defer></script>\n</body>')
     if 'data-paid-panel' in html:
         # Selector references in old JS are harmless; an actual panel is forbidden.

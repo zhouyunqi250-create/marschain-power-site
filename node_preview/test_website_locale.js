@@ -144,6 +144,17 @@ test('English temporal grammar and economic labels match their meaning',()=>{
   assert.equal(l.translate('总产量','en'),'Supply Cap');assert.equal(l.translate('新增算力','en'),'Power Change');
   assert.equal(l.translate('新增算力','ja'),'演算力の増減');assert.equal(l.translate('新增算力','ko'),'연산력 증감');
 });
+test('Christmas cards and post-target message are translated in all four languages',()=>{
+  const f=fixture();f.start();const l=f.window.MarsWebsiteLocale;
+  assert.equal(l.translate('圣诞机制系数','en'),'Christmas Reference Multiplier');
+  assert.equal(l.translate('圣诞方程式','en'),'Christmas Equation');
+  for(const lang of ['en','ja','ko']){
+    for(const text of ['圣诞机制系数','圣诞方程式','开启倒计时','圣诞方程预计倍数，实际以链上生效为准。',
+      '预计开启 · 2026年12月25日 北京时间 08:00','参考时间已到','参考开启时间已到，实际以链上生效为准。']){
+      assert.notEqual(l.translate(text,lang),text,lang+' '+text);
+    }
+  }
+});
 test('automatic mobile redirects preserve explicit language, parameters and hash',()=>{
   const start=python.indexOf('      var path = window.location.pathname;');const end=python.indexOf('    }})();',start);
   const redirectSource=python.slice(start,end).replaceAll('{{','{').replaceAll('}}','}');
@@ -162,17 +173,24 @@ test('desktop and mobile calculators validate the whole numeric input identicall
     for(const value of ['1亿2','1e8','1,00','1,000,00','1.2.3','Infinity','NaN','-1','0','', '100Mtail','100 M 2','<script>','9'.repeat(400)])assert(Number.isNaN(parse(value)),value);
   }
 });
-test('expired countdown stops rewriting translated text on every timer tick',()=>{
+test('Christmas countdown starts at 08:00 Beijing time and stops rewriting after the target',()=>{
   const source=python.split('ORACLE_COUNTDOWN_JS = r"""')[1].split('\n"""')[0];
-  let writes=0;let tick;
-  const makeNode=()=>({value:'',classes:new Set(),get textContent(){return this.value;},set textContent(value){this.value=value;writes++;},setAttribute(){},classList:{toggle(){}}});
+  let writes=0;let attributeWrites=0;let tick;
+  const makeNode=()=>({value:'',classes:new Set(),get textContent(){return this.value;},set textContent(value){this.value=value;writes++;},setAttribute(){attributeWrites++;},classList:{toggle(){}}});
   const countdown=makeNode(),note=makeNode();
   const document={querySelectorAll:selector=>selector==='[data-oracle-countdown]'?[countdown]:selector==='[data-oracle-countdown-note]'?[note]:[],addEventListener(){}};
-  class FixedDate extends Date {static now(){return Date.parse('2026-11-02T00:00:00Z');}}
+  let clock = Date.parse('2026-12-24T23:59:59Z');
+  class FixedDate extends Date {static now(){return clock;}}
   vm.runInNewContext(source,{document,window:{setInterval:callback=>tick=callback,addEventListener(){}},Date:FixedDate});
-  assert.equal(writes,2);assert.equal(countdown.textContent,'本期已结束');
-  countdown.value='今期は終了しました';note.value='次期の公式発表待ち';
+  assert.equal(writes,2);assert.equal(countdown.textContent,'0天 00:00:01');
+  assert.equal(note.textContent,'预计开启 · 2026年12月25日 北京时间 08:00');
+  clock += 999; tick();
+  assert.equal(writes,2);assert.equal(countdown.textContent,'0天 00:00:01');
+  clock += 1; tick();
+  assert.equal(writes,4);assert.equal(countdown.textContent,'参考时间已到');
+  assert.equal(note.textContent,'参考开启时间已到，实际以链上生效为准。');
+  countdown.value='参考開始時刻に到達';note.value='オンチェーンの状態に従います。';
   for(let repeat=0;repeat<60;repeat++)tick();
-  assert.equal(writes,2);assert.equal(countdown.textContent,'今期は終了しました');
+  assert.equal(writes,4);assert.equal(attributeWrites,2);assert.equal(countdown.textContent,'参考開始時刻に到達');
 });
 console.log(`Website locale regressions: ${passed} passed`);
