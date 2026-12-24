@@ -1,0 +1,110 @@
+name: Verify MarsChain CDN response headers
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        type: boolean
+        default: false
+        required: true
+        description: "Add only missing headers and HTTPS redirection for www.marschainrank.com"
+
+permissions: {}
+concurrency:
+  group: rank-site-header-configuration
+  cancel-in-progress: false
+
+jobs:
+  inspect-and-configure:
+    if: github.repository == 'zhouyunqi250-create/marschain-power-site' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Install the project CDN SDK
+        run: python3 -m pip install --quiet 'alibabacloud-cdn20180510>=9,<10' 'alibabacloud-tea-openapi>=0.4,<1'
+      - name: Verify existing rules and optionally add missing protections
+        env:
+          ALIBABA_CLOUD_ACCESS_KEY_ID: ${{ secrets.ALIBABA_CLOUD_ACCESS_KEY_ID }}
+          ALIBABA_CLOUD_ACCESS_KEY_SECRET: ${{ secrets.ALIBABA_CLOUD_ACCESS_KEY_SECRET }}
+          APPLY: ${{ inputs.apply }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys, time, urllib.request
+          from alibabacloud_cdn20180510.client import Client
+          from alibabacloud_cdn20180510 import models as cdn
+          from alibabacloud_tea_openapi.models import Config
+
+          domain = 'www.marschainrank.com'
+          headers = {
+              'X-Content-Type-Options': 'nosniff',
+              'X-Frame-Options': 'DENY',
+              'Content-Security-Policy': "frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+              'Referrer-Policy': 'strict-origin-when-cross-origin',
+              'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+              'Strict-Transport-Security': 'max-age=86400',
+          }
+
+          def config(name, **args):
+              return dict(functionName=name, functionArgs=[
+                  dict(argName=k, argValue=v) for k, v in args.items()])
+
+          def missing(client):
+              result = client.describe_cdn_domain_configs(cdn.DescribeCdnDomainConfigsRequest(
+                  domain_name=domain, function_names='set_resp_header,http_force,https_force'))
+              rows = result.body.to_map()['DomainConfigs'].get('DomainConfig', [])
+              remaining = dict(headers)
+              seen, force = set(), False
+              for row in rows:
+                  name = row['FunctionName']
+                  args = {item['ArgName']:item.get('ArgValue') for item in row['FunctionArgs']['FunctionArg']}
+                  if name == 'http_force' and args.get('enable') == 'on':
+                      sys.exit('Incompatible existing HTTP redirection. No rules replaced.')
+                  if name == 'https_force':
+                      if args.get('enable') != 'on':
+                          sys.exit('An existing redirect preference needs review.')
+                      force = True
+                  if name != 'set_resp_header':
+                      continue
+                  key = next((k for k in headers if k.lower() == args['key'].lower()), None)
+                  if key is None:
+                      continue
+                  if (key in seen or args.get('value') != headers[key]
+                          or args.get('header_operation_type', 'add') not in ('add','modify')):
+                      sys.exit('Existing rule differs for ' + key + '. Nothing overwritten.')
+                  seen.add(key)
+                  del remaining[key]
+              changes = [config('set_resp_header', key=k, value=v, header_operation_type='add', duplicate='off')
+                         for k, v in remaining.items()]
+              if not force:
+                  changes.append(config('https_force', enable='on'))
+              print('Missing headers:', sorted(remaining), 'Redirect already enabled:', force, flush=True)
+              return changes
+
+          phase = 'read'
+          try:
+              client = Client(Config(access_key_id=os.environ['ALIBABA_CLOUD_ACCESS_KEY_ID'],
+                  access_key_secret=os.environ['ALIBABA_CLOUD_ACCESS_KEY_SECRET'], endpoint='cdn.aliyuncs.com'))
+              changes = missing(client)
+              if changes and os.environ['APPLY'] == 'true':
+                  phase = 'https_precheck'
+                  for path in ('/', '/m/', '/data/latest.json'):
+                      url = 'https://' + domain + path
+                      with urllib.request.urlopen(url, timeout=15) as response:
+                          if response.status != 200 or response.geturl() != url:
+                              sys.exit('HTTPS preflight failed')
+                  phase = 'apply'
+                  result = client.batch_set_cdn_domain_config(cdn.BatchSetCdnDomainConfigRequest(
+                      domain_names=domain, functions=json.dumps(changes, separators=(',',':'))))
+                  print('Configuration accepted:', result.status_code, flush=True)
+                  phase = 'verify'
+                  for delay in (3, 8, 15, 30, 45):
+                      time.sleep(delay)
+                      if not missing(client):
+                          break
+                  else:
+                      sys.exit('Check propagation before retrying.')
+          except Exception as exc:
+              code = str(getattr(exc, 'code', '') or '')
+              print('CDN operation did not complete:', phase, type(exc).__name__,
+                    code if re.fullmatch('[a-zA-Z0-9._-]{1,80}',code) else 'no status code')
+              sys.exit(1)
+          PY
