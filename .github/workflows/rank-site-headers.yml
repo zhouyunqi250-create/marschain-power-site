@@ -28,7 +28,7 @@ jobs:
           APPLY: ${{ inputs.apply }}
         run: |
           python3 - <<'PY'
-          import json, os, re, sys, time, urllib.request
+          import json, os, re, sys, time
           from alibabacloud_cdn20180510.client import Client
           from alibabacloud_cdn20180510 import models as cdn
           from alibabacloud_tea_openapi.models import Config
@@ -86,11 +86,11 @@ jobs:
               changes = missing(client)
               if changes and os.environ['APPLY'] == 'true':
                   phase = 'https_precheck'
-                  for path in ('/', '/m/', '/data/latest.json'):
-                      url = 'https://' + domain + path
-                      with urllib.request.urlopen(url, timeout=15) as response:
-                          if response.status != 200 or response.geturl() != url:
-                              sys.exit('HTTPS preflight failed')
+                  detail = client.describe_cdn_domain_detail(cdn.DescribeCdnDomainDetailRequest(
+                      domain_name=domain)).body.to_map()['GetDomainDetailModel']
+                  if (detail.get('DomainName') != domain or detail.get('DomainStatus') != 'online'
+                          or detail.get('ServerCertificateStatus') != 'on'):
+                      sys.exit('HTTPS preflight failed')
                   phase = 'apply'
                   result = client.batch_set_cdn_domain_config(cdn.BatchSetCdnDomainConfigRequest(
                       domain_names=domain, functions=json.dumps(changes, separators=(',',':'))))
