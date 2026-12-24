@@ -136,6 +136,8 @@ const harness = (data, options = {}) => {
       },
     }];
   }));
+  if (options.snow) window.MarsReportSnow = { draw: options.snow };
+  if (options.season) window.MarsSeasonReport = { draw: options.season };
   window.MarsBriefCompactRenderers = renderers('A');
   window.MarsReportRenderers = renderers('B');
   // Expose only this module's private state in memory. The published source is
@@ -812,4 +814,43 @@ test('rapid four-language choices and close cancel stale asynchronous encodings'
   assert.equal(h.modal.hidden, true);
   assert.equal(h.api.state().busy, false);
   assert.equal(h.calls.shares.length, 0);
+});
+
+test('snow is on the final seasonal image and reapplied when the banner expires during encoding', async () => {
+  const calls = [];
+  const h = harness(model(), {
+    snow(canvas, lang, version) { calls.push([canvas, lang, version, canvas.dataset.posterSeason]); },
+    season(canvas, base, season, lang, version, now) {
+      if (now >= season.target) return base;
+      canvas.width = base.width;
+      canvas.height = base.height + 260;
+      return canvas;
+    },
+    encode(done) { if (h.calls.encoded === 1) h.advance(2); done(); },
+  });
+  const payload = bundle(model());
+  payload.live.meta.generated_at = SECOND;
+  payload.season = { snapshot: SECOND, target: SECOND + 1 };
+  h.setRawBundle(payload);
+  assert.equal(await h.api.generate(), true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0][0].height, 2120);
+  assert.equal(calls[0][3], String(SECOND + 1));
+  assert.deepEqual(calls[1], [h.displayed(), 'zh', 'A', undefined]);
+  assert.equal(h.displayed().height, 1860);
+  assert.equal(h.api.state().rendered.seasonTarget, null);
+  await h.api.changeLanguage('ko');
+  await h.api.changeVersion('B');
+  assert.deepEqual(calls.at(-1), [h.displayed(), 'ko', 'B', undefined]);
+  assert.equal(await h.api.download(), true);
+});
+
+test('a drawing failure falls back to a clean image with the same data', async () => {
+  const h = harness(model(), { snow(canvas) { canvas.dataset.partial = '1'; throw new Error('no overlay'); } });
+  assert.equal(await h.api.generate(), true);
+  assert.equal(h.displayed().dataset.partial, undefined);
+  assert.equal(h.calls.render.length, 2);
+  assert.equal(h.calls.render[0], h.calls.render[1]);
+  assert.equal(h.calls.encoded, 1);
+  assert.equal(await h.api.download(), true);
 });

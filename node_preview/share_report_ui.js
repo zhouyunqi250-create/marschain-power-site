@@ -347,7 +347,7 @@
       // A source update or the Beijing 08:00 boundary can occur while assets load.
       let chosen = select();
       activeBundle = chosen.bundle;
-      const renderPoster = (selected) => {
+      const renderBasePoster = (selected) => {
         const base = document.createElement('canvas');
         renderer.render(base, selected.data);
         if (base.width !== width || base.height !== height) {
@@ -359,6 +359,17 @@
         const image = window.MarsSeasonReport.draw(document.createElement('canvas'), base, season, language, version, now());
         if (image !== base) image.dataset.posterSeason = String(season.target);
         return image;
+      };
+      const renderPoster = (selected) => {
+        // Decorate the final dimensions, including after the countdown expires.
+        const image = renderBasePoster(selected);
+        try {
+          window.MarsReportSnow?.draw(image, language, version);
+          return image;
+        } catch (_) {
+          // Discard any partial decoration without losing a valid report.
+          return renderBasePoster(selected);
+        }
       };
       let staged = renderPoster(chosen);
       let blob = await canvasBlob(staged);
