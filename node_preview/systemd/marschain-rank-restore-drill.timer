@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly MarsChain restoration verification after Sunday settlement
+
+[Timer]
+OnCalendar=Sun *-*-* 09:17:00 Asia/Shanghai
+AccuracySec=30s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

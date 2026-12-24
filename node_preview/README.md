@@ -242,3 +242,10 @@ python3 -m unittest discover -s node_preview -t . -p 'test_*.py'
 ```
 
 覆盖断点恢复、上级联动、固定区块、RPC 失败保值、重组、公开边界、日结隔离、趋势、固定快照和发布陈旧保护。
+
+### 正式站防护和定期恢复演练
+
+- `cloud_publish.py` 在上传前校验电脑和手机页面的内联脚本，生成内容安全策略，为带版本的脚本添加完整性校验。修改跳转逻辑、网页内联脚本或百度统计 ID 时，先审核生成差异，再更新对应的哈希，并运行 `python3 -m unittest node_preview.test_page_policy` 和正式页面打包预检。不要直接用未知页面的哈希替换白名单。
+- GitHub 上的 `rank-site-headers.yml` 只允许在主分支手动执行，仅管理 www.marschainrank.com。默认只查，只在指定执行时补缺，发现冲突就停止。发布后核对 HTTPS 响应头和 HTTP 跳转。
+- `marschain-rank-restore-drill.timer` 每周日北京时间 09:17 验证最近一期已过 30 分钟宽限期的日结。失败间隔 20 分钟重试，四小时内最多运行三次。手动复查使用 `systemctl --user start marschain-rank-restore-drill.service`，在 `state/restore-drill-status.json` 查看时间、期次和结果。
+- 演练在临时目录中从 GitHub 拉取公开数据，并以本机回执验证，结合私有算力归档重建 SQLite 表，校验记录数、总算力和前 100 名。不会向 GitHub 写入，也不替换正式库。节点链数据、完整工作数据库、凭据和持币明细不在公开备份内。整机恢复还需要独立的私有备份。

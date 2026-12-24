@@ -370,6 +370,71 @@ def forbid_private(value: object) -> None:
             forbid_private(item)
 
 
+# Review the final inline program diff before changing these pins. Run
+# python3 -m unittest node_preview.test_page_policy against both generated shells.
+# Never derive new approvals from a candidate page during publication.
+_BAIDU = "hjggxMiI7BVFfRtDyNS01OzlrX6xn2ouakfciHLhiE4="
+_REDIRECT = "dddlBGxp8Y63qJhOJnM50LJftb1jQg+HXKqEkqf8vF8="
+_DESKTOP = "2/TcpNZQ1BlPXpzB3CGZh2Olh1N881TfwUtPML4StqQ="
+_MOBILE = "9i4mg5CXwJXYslfWb7oFgIOXEL4gjYASfbX1BdZa/2E="
+
+
+def _page_hash(script: str) -> str:
+    return base64.b64encode(hashlib.sha256(script.encode()).digest()).decode("ascii")
+
+
+def apply_page_policy(html: str, *, mobile: bool = False, prefix: str = "") -> str:
+    """Protect one final, content-addressed production page before any OSS write."""
+    charset = '<meta charset="utf-8">'
+    if (html.count(charset) != 1 or not re.match(
+            r'<!doctype html>\s*<html lang="zh-CN">\s*<head>\s*<meta charset="utf-8">', html)
+            or "content-security-policy" in html.lower()):
+        raise ValueError("Unexpected production page header or duplicate policy")
+    base = "/" + (prefix + "/" if prefix else "")
+    runtime = re.search(r'<script src="' + re.escape(base) +
+                        r'assets/node-([0-9a-f]{64})/live_preview\.js" defer></script>', html)
+    if not runtime:
+        raise ValueError("Expected a content-addressed same-origin runtime")
+    scripts = re.findall(r'<script([^>]*)>(.*?)</script>', html, re.S)
+    if len(re.findall(r'<(?:/)?script\b', html, re.I)) != 2 * len(scripts):
+        raise ValueError("Unexpected script markup in production page")
+    expected = ([] if mobile else [_REDIRECT]) + ["rankData", "metricTrendData",
+                                                   _MOBILE if mobile else _DESKTOP, "runtime"]
+    analytics = len(scripts) == len(expected) + 1
+    if analytics:
+        expected.insert(0, _BAIDU)
+    if len(scripts) != len(expected):
+        raise ValueError("Unexpected number of production scripts")
+    hashes = []
+    for (attrs, body), pin in zip(scripts, expected):
+        if pin == "runtime":
+            if '<script' + attrs + '>' + body + '</script>' != runtime.group():
+                raise ValueError("Unexpected runtime script")
+            continue
+        if pin in ("rankData", "metricTrendData"):
+            if attrs != f' id="{pin}" type="application/json"' or "<" in body:
+                raise ValueError("Unexpected embedded JSON script")
+            continue
+        # OSS subdirectory deployment only changes literal paths in the redirect.
+        body = body.replace("\r\n", "\n").replace("\r", "\n")
+        canonical = body.replace('"' + base, '"/') if prefix and pin == _REDIRECT else body
+        if attrs or _page_hash(canonical) != pin:
+            raise ValueError(f"Review unexpected inline script before upload (sha256-{_page_hash(canonical)})")
+        hashes.append("'sha256-" + _page_hash(body) + "'")
+    baidu = " https://hm.baidu.com https://hmcdn.baidu.com" if analytics else ""
+    policy = "; ".join((
+        "default-src 'self'", "base-uri 'none'", "object-src 'none'", "frame-src 'none'",
+        "form-action 'self'", "worker-src 'none'", "script-src-attr 'none'",
+        "script-src 'self' " + " ".join(hashes) + baidu,
+        "style-src 'self' 'unsafe-inline'", "font-src 'self'",
+        "img-src 'self' data: blob:" + baidu, "connect-src 'self'" + baidu,
+    ))
+    integrity = base64.b64encode(bytes.fromhex(runtime[1])).decode("ascii")
+    html = html.replace(runtime.group(), runtime.group().replace(
+        " defer>", f' integrity="sha256-{integrity}" defer>'))
+    return html.replace(charset, charset + f'\n  <meta http-equiv="Content-Security-Policy" content="{policy}">')
+
+
 def load_bundle(root: Path, config: Config, max_age: int) -> Bundle:
     site = root / "site"
     status_path = root / "state/publisher-status.json"
@@ -463,6 +528,7 @@ def load_bundle(root: Path, config: Config, max_age: int) -> Bundle:
                 html = html.replace('"' + path + '"', '"' + base + path.lstrip("/") + '"')
         if re.search(r'<[^>]+\sdata-paid-panel(?:\s|=|>)', html):
             raise ValueError("A paid download panel is present in the deployment shell")
+        html = apply_page_policy(html, mobile=name == "m/index.html", prefix=config.prefix)
         item = PublicObject(name, html.encode(), "text/html; charset=utf-8")
         assets.append(item)
         if name == "m/index.html":

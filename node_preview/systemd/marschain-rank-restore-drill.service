@@ -1,0 +1,21 @@
+[Unit]
+Description=Verify restoration of the MarsChain daily ranking in a temporary database
+After=network-online.target marschain-rank-preview-github-backup.service
+StartLimitIntervalSec=4h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/marschain-rank-preview/app
+EnvironmentFile=%h/.config/marschain-rank/github-backup.env
+ExecStart=/usr/bin/python3 -B -m node_preview.restore_drill --root %h/marschain-rank-preview
+Nice=15
+IOSchedulingClass=idle
+NoNewPrivileges=true
+UMask=0077
+RuntimeDirectory=marschain-rank-restore-check
+RuntimeDirectoryMode=0700
+Environment=TMPDIR=%t/marschain-rank-restore-check
+TimeoutStartSec=12min
+Restart=on-failure
+RestartSec=20min
