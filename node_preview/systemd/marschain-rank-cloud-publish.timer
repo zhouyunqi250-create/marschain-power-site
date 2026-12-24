@@ -1,10 +1,12 @@
 [Unit]
-Description=MarsChain minute OSS publication independent of collection
+Description=Fallback for a missed MarsChain snapshot publication
 
 [Timer]
-OnCalendar=*-*-* *:*:20
-AccuracySec=1
-Persistent=true
+# Normal publication is driven by the completed snapshot. Re-arm after
+# every activation, including those initiated by the path unit.
+OnStartupSec=45s
+OnUnitInactiveSec=75s
+AccuracySec=1s
 Unit=marschain-rank-cloud-publish.service
 
 [Install]

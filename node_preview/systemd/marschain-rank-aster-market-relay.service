@@ -8,5 +8,7 @@ Type=oneshot
 WorkingDirectory=%h/marschain-rank-preview/app
 EnvironmentFile=%h/.config/marschain-rank/github-backup.env
 ExecStart=/usr/bin/python3 -m node_preview.aster_market_relay --root %h/marschain-rank-preview
+RuntimeDirectory=marschain-rank-aster-relay
+RuntimeDirectoryMode=0700
 TimeoutStartSec=115
 UMask=0077

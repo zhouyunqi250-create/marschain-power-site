@@ -6,12 +6,15 @@ from concurrent.futures import ThreadPoolExecutor
 import copy
 from decimal import Decimal
 import http.client
+import io
 import json
 from pathlib import Path
 import re
 import sys
 import time
 import urllib.request
+import zipfile
+import zlib
 
 from node_preview.bootstrap import atomic_json
 from node_preview.official_homepage import fetch_daily_candle_high, valid_candle_high, valid_homepage_asset
@@ -23,11 +26,18 @@ RELAY_URL = (
     "/contents/official-browser.json?ref=official-browser-cache"
 )
 CUTOFF_URL = RELAY_URL.replace("ref=official-browser-cache", "ref=official-browser-cutoff-cache")
+LIVE_ARCHIVE_URL = (
+    "https://codeload.github.com/zhouyunqi250-create/marschain-power-site"
+    "/zip/refs/heads/official-browser-cache"
+)
+LIVE_ARCHIVE_ENTRY = "marschain-power-site-official-browser-cache/official-browser.json"
 DAY = 86400
 CUTOFF_WINDOW = 90
 CUTOFF_RETENTION = 7
 RELAY_MAX_AGE = 30 * 60
-RELAY_INTERVAL = 180
+LIVE_RELAY_INTERVAL = 45
+LIVE_REST_RETRY_INTERVAL = 180
+CUTOFF_RELAY_INTERVAL = 180
 MAX_BYTES = 8192
 MAX_SAFE_INTEGER = 2**53 - 1
 _UINT = re.compile(r"(?:0|[1-9][0-9]{0,95})\Z")
@@ -60,6 +70,28 @@ def _fetch(url: str, accept: str, timeout: float) -> dict:
         if response.status != 200 or response.geturl() != url:
             raise ValueError("Unexpected Explorer receipt response")
         return _read_body(response)
+
+
+def _fetch_live_archive(timeout: float) -> dict:
+    request = urllib.request.Request(LIVE_ARCHIVE_URL, headers={
+        "Accept": "application/zip", "Cache-Control": "no-cache", "User-Agent": "MarsChain-rank/1",
+    })
+    limit = 2 * MAX_BYTES
+    with urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
+        if response.status != 200 or response.geturl() != LIVE_ARCHIVE_URL:
+            raise ValueError("Unexpected Explorer archive response")
+        raw = response.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("Explorer archive exceeds the expected response size")
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            files = [item for item in archive.infolist() if not item.is_dir()]
+            if len(files) != 1 or files[0].filename != LIVE_ARCHIVE_ENTRY or files[0].file_size > MAX_BYTES:
+                raise ValueError("Unexpected Explorer archive contents")
+            with archive.open(files[0]) as file:
+                return _read_body(file)
+    except (zipfile.BadZipFile, RuntimeError, NotImplementedError, zlib.error) as error:
+        raise ValueError("Invalid Explorer receipt archive") from error
 
 
 def _positive_int(value: object) -> bool:
@@ -147,19 +179,34 @@ def _merge(previous: dict, current: dict) -> dict:
 
 
 class OfficialRelay:
-    def __init__(self) -> None:
+    def __init__(self, *, allow_rest_fallback: bool = True) -> None:
         self._receipt: dict = {"schema": 1}
         self._next_check = 0.0
+        self._next_rest_check = 0.0
+        self._allow_rest_fallback = allow_rest_fallback
         self.last_error: str | None = None
+
+    def _read_live(self, checked: float, timeout: float) -> dict:
+        try:
+            current = _validated(_fetch_live_archive(timeout), int(time.time()))
+            if len(current) > 1:
+                return current
+            raise ValueError("No verified fields in Explorer archive")
+        except _RECEIPT_ERRORS:
+            if not self._allow_rest_fallback or checked < self._next_rest_check:
+                raise
+        self._next_rest_check = checked + LIVE_REST_RETRY_INTERVAL
+        current = _validated(_fetch(RELAY_URL, "application/vnd.github.raw+json", timeout), int(time.time()))
+        if len(current) == 1:
+            raise ValueError("No verified fields in Explorer relay")
+        return current
 
     def read(self, now: int, *, timeout: float = 5) -> dict:
         checked = time.monotonic()
         if checked >= self._next_check:
-            self._next_check = checked + RELAY_INTERVAL
+            self._next_check = checked + LIVE_RELAY_INTERVAL
             try:
-                current = _validated(_fetch(RELAY_URL, "application/vnd.github.raw+json", timeout), int(time.time()))
-                if len(current) == 1:
-                    raise ValueError("No verified fields in Explorer relay")
+                current = self._read_live(checked, timeout)
                 self._receipt = _merge(self._receipt, current)
                 self.last_error = None
             except _RECEIPT_ERRORS as error:
@@ -206,7 +253,7 @@ class OfficialCutoffRelay:
         if checked < self._next_check:
             return {}
         after_cutoff = now % DAY
-        interval = RELAY_INTERVAL if after_cutoff < 30 * 60 else 15 * 60
+        interval = CUTOFF_RELAY_INTERVAL if after_cutoff < 30 * 60 else 15 * 60
         # Check again near the next cutoff even if the prior poll was at 07:59.
         self._next_check = checked + min(interval, DAY - after_cutoff + 45)
         try:

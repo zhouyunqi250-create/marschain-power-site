@@ -32,8 +32,12 @@ class ExchangeQuotesTests(unittest.TestCase):
         other.update({"depth_status": "unavailable", "buy_depth_mars": None, "sell_depth_mars": None,
                       "buy_depth_levels": None, "sell_depth_levels": None, "depth_group": "0.01",
                       "depth_source_at": None, "depth_received_at": None})
+        aster = observation("Aster", "sapi.asterdex.com", now)
+        aster.update({"depth_status": "unavailable", "buy_depth_mars": None, "sell_depth_mars": None,
+                      "buy_depth_levels": None, "sell_depth_levels": None, "depth_group": "0.01",
+                      "depth_source_at": None, "depth_received_at": None})
         value = {"schema": 1, "checked_at": now.isoformat(timespec="milliseconds"), "quotes": []}
-        for item in (quote, other):
+        for item in (quote, other, aster):
             value["quotes"].append({key: item.get(key) for key in quotes.PUBLIC_QUOTE_FIELDS})
         checked = quotes.validate_public_snapshot(value, now=now)
         self.assertEqual(checked["quotes"][0]["buy_depth_mars"], "0")
@@ -43,14 +47,17 @@ class ExchangeQuotesTests(unittest.TestCase):
         complete = observation("KTX", "api.ktx.news", stamp)
         incomplete = observation("KTX", "api.ktx.exchange", stamp + timedelta(seconds=1), turnover=None)
         backup = observation("LBank", "api.lbkex.com", stamp)
+        aster = observation("Aster", "sapi.asterdex.com", stamp)
         initial = {"api.ktx.news": complete, "api.ktx.exchange": incomplete}
 
         def fetch(market, host, path, *, timeout=None):
+            if market == "Aster":
+                return aster
             return backup if timeout is not None and host == "api.lbkex.com" else initial.get(host)
 
-        with patch.object(quotes, "_fetch", side_effect=fetch) as mocked:
+        with patch.object(quotes, "_fetch_depth", return_value=None), patch.object(quotes, "_fetch", side_effect=fetch) as mocked:
             result = quotes.collect_quotes()
-        self.assertEqual(result["quotes"], [complete, backup])
+        self.assertEqual(result["quotes"], [complete, backup, aster])
         self.assertEqual(sum("timeout" in call.kwargs for call in mocked.call_args_list), 1)
 
     def test_each_market_keeps_original_good_quote_when_its_fetch_fails(self):
@@ -59,9 +66,11 @@ class ExchangeQuotesTests(unittest.TestCase):
         ktx = observation("KTX", "api.ktx.news", stamp)
         old_lbank = observation("LBank", "api.lbkex.com", stamp)
         new_lbank = observation("LBank", "api.lbkex.com", newer)
+        aster = observation("Aster", "sapi.asterdex.com", stamp)
+        newer_aster = observation("Aster", "sapi.asterdex.com", newer)
         rounds = [
-            {"checked_at": ktx["received_at"], "quotes": [ktx, old_lbank]},
-            {"checked_at": new_lbank["received_at"], "quotes": [quotes._unavailable("KTX"), new_lbank]},
+            {"checked_at": ktx["received_at"], "quotes": [ktx, old_lbank, aster]},
+            {"checked_at": new_lbank["received_at"], "quotes": [quotes._unavailable("KTX"), new_lbank, newer_aster]},
         ]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

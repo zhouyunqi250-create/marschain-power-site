@@ -8,6 +8,9 @@ import unittest
 from unittest.mock import patch
 
 from node_preview import share_report as report
+from node_preview.emission import MODEL_VERSION, block_reward_wei
+from node_preview.holder_ranking import SYSTEM_ADDRESS
+from node_preview.metrics import MetricStore
 
 
 NOW = 1793296080
@@ -32,7 +35,18 @@ def fixture():
         meta["preview_metric_sources"][field] = {"source": "official", "status": "ok", "fetched_at": NOW - 20}
     for field in ("network_total_power", "network_total_burned_tokens", "emission"):
         meta["preview_metric_sources"][field] = {"source": "node", "status": "ok", "block": 10000}
-    payload = {"meta": meta, "rows": [{"power": str(1000 - index), "address": "PRIVATE"} for index in range(100)]}
+    holders = {
+        "meta": {"public_schema": 2, "complete": True, "network_complete": False,
+                 "system_balances_excluded": True, "share_denominator_scope": "indexed_non_system_addresses",
+                 "block_number": 10000, "block_hash": HASH, "block_timestamp": NOW - 30,
+                 "created_at": NOW - 25, "address_count": 101, "ranking_address_count": 100,
+                 "share_denominator_wei": "100"},
+        "systems": [{"address": SYSTEM_ADDRESS, "kind": "system"}],
+        "rows": [{"rank": rank, "address": f"0x{rank:040x}", "balance_wei": "1", "kind": "wallet"}
+                 for rank in range(1, 101)],
+    }
+    payload = {"meta": meta, "rows": [{"power": str(1000 - index), "address": "PRIVATE"} for index in range(100)],
+               "holders": holders}
     status = {"state": "verified_node_window", "frozen_end_timestamp": CUTOFF, "expected_end_timestamp": CUTOFF}
     frozen = {**node, "state": "frozen", "source_block": 9999,
               "source_block_timestamp": CUTOFF - 2, "target_timestamp": CUTOFF}
@@ -84,19 +98,19 @@ class ReportCacheTests(unittest.TestCase):
         self.temporary.cleanup()
         report._ARCHIVE_CACHE.clear()
 
-    def build(self, payload=None, now=NOW):
+    def build(self, payload=None, now=NOW, *, address_samples=None):
         with patch.object(report.time, "time", return_value=now):
-            return report.build_share_report(self.root, self.payload if payload is None else payload)
+            return report.build_share_report(self.root, self.payload if payload is None else payload,
+                                             address_samples=address_samples)
 
     def assertRetained(self, result, original, now):
         expected = copy.deepcopy(original)
-        expected.update(state="retained", retained_at=now)
+        expected.update(state="retained", retained_at=now, assembled_at=now)
         self.assertEqual(result, expected)
 
     def stale(self):
         payload = copy.deepcopy(self.payload)
-        payload["meta"]["preview_metric_sources"]["network_current_price"]["status"] = "stale"
-        payload["meta"]["network_total_power"] = 123456789
+        payload["meta"]["emission_reference_block"] = 9999
         return payload
 
     def rewrite_cache(self, bundle):
@@ -110,6 +124,41 @@ class ReportCacheTests(unittest.TestCase):
         self.assertNotIn("PRIVATE", self.cache.read_text())
         self.assertEqual(first["live"]["meta"]["network_total_burned_tokens"], "2000000000000000000")
         self.assertRetained(self.build(self.stale(), NOW + 60), first, NOW + 60)
+
+    def test_season_uses_its_own_snapshot_and_is_recomputed_after_cache_recovery(self):
+        self.payload["meta"].update(emission_model_version=MODEL_VERSION,
+                                    emission_block_reward_wei=block_reward_wei(10000))
+        first = self.build()
+        season = first["season"]
+        meta = first["live"]["meta"]
+        self.assertEqual(season["target"], report.TARGET_TIMESTAMP)
+        self.assertEqual(season["snapshot"], NOW)
+        self.assertEqual(season["christmasRate"], report.christmas_forecast(meta)["burn_per_power"])
+        self.assertEqual(season["currentRate"], report.oracle_burn_forecast(meta)["burn_per_power"])
+        self.assertIsInstance(meta["emission_block_reward_wei"], str)
+        self.assertNotIn("season", json.loads(self.cache.read_bytes())["bundle"])
+
+        self.cache.unlink()
+        latest = self.root / "site/data/latest.json"
+        latest.parent.mkdir(parents=True)
+        latest.write_text(json.dumps({"share_report": {**first, "season": {"christmasRate": 999}}}))
+        updated = self.stale()
+        updated["meta"]["network_total_circulation_tokens"] *= 2
+        self.assertRetained(self.build(updated, NOW + 60), first, NOW + 60)
+        self.assertNotIn("season", json.loads(self.cache.read_bytes())["bundle"])
+
+        ended = self.build(updated, report.TARGET_TIMESTAMP)
+        self.assertEqual(ended["state"], "retained")
+        self.assertNotIn("season", ended)
+
+    def test_season_missing_or_invalid_anchor_does_not_block_the_report(self):
+        old = self.build()
+        self.assertEqual(old["state"], "ready")
+        self.assertNotIn("season", old)
+        self.payload["meta"].update(emission_model_version=MODEL_VERSION, emission_block_reward_wei=1)
+        invalid = self.build()
+        self.assertEqual(invalid["state"], "ready")
+        self.assertNotIn("season", invalid)
 
     def test_restart_cross_day_and_missing_archive_retain_original_clock_and_window(self):
         first = self.build()
@@ -139,14 +188,33 @@ class ReportCacheTests(unittest.TestCase):
         self.assertEqual(fresh["state"], "ready")
         self.assertIsNone(fresh["daily"]["meta"]["period_7d_new_candidate_address_count"])
 
-    def test_bad_current_source_node_model_rank_and_value_keep_old_complete(self):
+    def test_period_address_values_recovered_into_share_report_from_current_snapshot(self):
+        meta = self.payload["meta"]
+        meta.update({
+            "period_7d_start_timestamp": CUTOFF - 7 * report.DAY,
+            "period_7d_end_timestamp": CUTOFF,
+            "period_7d_new_candidate_address_count": 17,
+            "period_7d_new_candidate_address_estimated": False,
+            "period_7d_new_candidate_address_display": "17个",
+            "period_7d_complete": True,
+            "period_30d_start_timestamp": CUTOFF - 30 * report.DAY,
+            "period_30d_end_timestamp": CUTOFF,
+            "period_30d_new_candidate_address_count": 80,
+            "period_30d_new_candidate_address_estimated": True,
+            "period_30d_new_candidate_address_display": "约80个",
+            "period_30d_complete": True,
+        })
+        result = self.build()
+        daily = result["daily"]["meta"]
+        self.assertEqual(daily["period_7d_new_candidate_address_count"], 17)
+        self.assertEqual(daily["period_7d_new_candidate_address_display"], "17个")
+        self.assertEqual(daily["period_30d_new_candidate_address_count"], 80)
+        self.assertTrue(daily["period_30d_new_candidate_address_estimated"])
+        self.assertEqual(daily["period_30d_new_candidate_address_display"], "约80个")
+
+    def test_bad_node_model_and_rank_keep_old_complete(self):
         first = self.build()
         cases = [
-            ("source", lambda p: p["meta"]["preview_metric_sources"]["network_highest_price"].update(source="snapshot")),
-            ("nan", lambda p: p["meta"].update(network_current_price="nan")),
-            ("negative", lambda p: p["meta"].update(explorer_total_addresses=-1)),
-            ("future", lambda p: p["meta"]["preview_metric_sources"]["network_highest_price"].update(fetched_at=NOW + 99)),
-            ("old official", lambda p: p["meta"]["preview_metric_sources"]["network_highest_price"].update(fetched_at=NOW - 301)),
             ("emission", lambda p: p["meta"].update(emission_reference_block=9999)),
             ("rank", lambda p: p["rows"][0].update(power="999999999")),
             ("node", lambda p: p["meta"]["node_preview"].update(source_block_timestamp=NOW - 301)),
@@ -157,6 +225,45 @@ class ReportCacheTests(unittest.TestCase):
                 invalid = copy.deepcopy(self.payload)
                 mutate(invalid)
                 self.assertRetained(self.build(invalid), first, NOW)
+
+    def test_bad_official_value_retains_only_that_field(self):
+        first = self.build()
+        field = "network_current_price"
+        invalid = copy.deepcopy(self.payload)
+        invalid["meta"].update(generated_at=NOW + 60, network_current_price="nan", network_total_power=110000)
+        recovered = self.build(invalid, NOW + 60)
+        self.assertEqual(recovered["state"], "ready")
+        live = recovered["live"]["meta"]
+        self.assertEqual(live["network_total_power"], 110000)
+        self.assertEqual(live[field], first["live"]["meta"][field])
+        self.assertEqual(live["preview_metric_sources"][field],
+                         {**first["live"]["meta"]["preview_metric_sources"][field], "status": "stale"})
+
+    def test_daily_addresses_wait_for_two_valid_cutoff_receipts(self):
+        key = "statistics_window_new_candidate_address_count"
+        self.public["meta"][key] = None
+        raw = json.dumps(self.public).encode()
+        (self.archive / "public.json").write_bytes(raw)
+        self.manifest["files"]["public.json"]["sha256"] = hashlib.sha256(raw).hexdigest()
+        (self.archive / "manifest.json").write_text(json.dumps(self.manifest))
+
+        store = MetricStore(self.root / "state" / "preview.sqlite3")
+        start = CUTOFF - report.DAY
+        store._sample_official_stats({"totalAddresses": 291428}, {"status": "ok", "fetched_at": CUTOFF})
+        store._sample_official_stats({"totalAddresses": 291300}, {"status": "ok", "fetched_at": start + 144})
+        missing = self.build(address_samples=store.report_address_samples)
+        self.assertEqual(missing["state"], "ready")
+        self.assertIsNone(missing["daily"]["meta"][key])
+        self.assertNotIn("address_samples", missing["daily_evidence"])
+
+        store._sample_official_stats({"totalAddresses": 291280}, {"status": "ok", "fetched_at": start})
+        recovered = self.build(address_samples=store.report_address_samples)
+        self.assertEqual(recovered["state"], "ready")
+        self.assertEqual(recovered["daily"]["meta"][key], 148)
+        self.assertEqual(recovered["daily_evidence"]["address_samples"], {
+            "start_total": 291280, "end_total": 291428,
+            "start_received_at": start, "end_received_at": CUTOFF,
+        })
 
     def test_old_ok_source_without_complete_cache_is_not_publishable(self):
         self.payload["meta"]["preview_metric_sources"]["network_current_price"]["fetched_at"] = NOW - 301

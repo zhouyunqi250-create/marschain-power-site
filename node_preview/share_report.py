@@ -683,6 +683,48 @@ def _latest_daily(root: Path, cutoff: int, cached: dict | None, node: dict) -> t
     raise ValueError("No verified report archive is available")
 
 
+def _merge_current_period_address_fields(daily: dict, evidence: dict, payload: dict) -> None:
+    """Carry verified period-address values into the share-report daily section.
+
+    The public ranking snapshot can recover a period endpoint after the 08:00
+    archive was frozen.  The share report used to keep the archive's old
+    ``暂无可比采样`` value forever, even when the current snapshot had a valid
+    value for the same cutoff.  Copy only the four public display fields when
+    the period end/start and completion flag match the archive target; all
+    other frozen daily fields remain untouched.
+    """
+    if not isinstance(daily, dict) or not isinstance(daily.get("meta"), dict):
+        return
+    source_meta = payload.get("meta") if isinstance(payload, dict) else None
+    if not isinstance(source_meta, dict):
+        return
+    target = _integer(evidence.get("target_timestamp"))
+    if target is None or target % DAY:
+        return
+    destination = daily["meta"]
+    for days in (7, 30):
+        prefix = f"period_{days}d"
+        if (_integer(source_meta.get(f"{prefix}_end_timestamp")) != target
+                or _integer(source_meta.get(f"{prefix}_start_timestamp")) != target - days * DAY
+                or source_meta.get(f"{prefix}_complete") is not True):
+            continue
+        count = _integer(source_meta.get(f"{prefix}_new_candidate_address_count"))
+        if count is None or count < 0:
+            continue
+        # Keep an already verified archive value. Only repair a missing field.
+        existing = _integer(destination.get(f"{prefix}_new_candidate_address_count"))
+        if existing is not None:
+            continue
+        estimated = source_meta.get(f"{prefix}_new_candidate_address_estimated") is True
+        display = source_meta.get(f"{prefix}_new_candidate_address_display")
+        if not isinstance(display, str) or not display:
+            display = f"{'约' if estimated else ''}{count:,}个"
+        destination[f"{prefix}_new_candidate_address_count"] = count
+        destination[f"{prefix}_new_candidate_address_estimated"] = estimated
+        destination[f"{prefix}_new_candidate_address_display"] = display
+        destination[f"{prefix}_complete"] = True
+
+
 def build_share_report(root: Path, payload: dict, *, cache_root: Path | None = None,
                        address_samples: Callable[[int], dict | None] | None = None) -> dict:
     """Combine the newest usable live snapshot and verified daily archive."""
@@ -724,6 +766,7 @@ def build_share_report(root: Path, payload: dict, *, cache_root: Path | None = N
                         evidence = {**evidence, "address_samples": samples}
                 except (OSError, ValueError, TypeError, OverflowError, sqlite3.Error):
                     pass
+            _merge_current_period_address_fields(daily, evidence, payload)
             bundle = {"schema": 1, "state": state, "retrieved_at": retrieved, "assembled_at": now,
                       "live": live, "daily": daily, "daily_evidence": evidence}
             if state == "retained":

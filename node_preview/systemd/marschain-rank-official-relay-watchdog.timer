@@ -1,9 +1,9 @@
 [Unit]
-Description=Check the MarsChain public Explorer receipt every three minutes
+Description=Check the MarsChain public Explorer receipt every minute
 
 [Timer]
 OnBootSec=2min
-OnUnitActiveSec=3min
+OnUnitActiveSec=1min
 AccuracySec=10s
 Unit=marschain-rank-official-relay-watchdog.service
 

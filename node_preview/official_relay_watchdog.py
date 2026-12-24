@@ -15,8 +15,8 @@ from node_preview.official_relay import OfficialRelay
 REPOSITORY = "zhouyunqi250-create/marschain-power-site"
 REQUEST_BRANCH = "official-browser-request"
 CUTOFF_REQUEST_BRANCH = "official-browser-cutoff-request"
-MAX_RECEIPT_AGE = 7 * 60
-MIN_ATTEMPT_INTERVAL = 5 * 60
+MAX_RECEIPT_AGE = 2 * 60
+MIN_ATTEMPT_INTERVAL = 3 * 60
 DAY_SECONDS = 86400
 CUTOFF_REQUEST_LEAD = 9 * 60
 
@@ -76,7 +76,7 @@ def run(root: Path, *, capture_cutoff: bool = False) -> dict:
             context = {"cutoff_timestamp": cutoff}
         else:
             cutoff = None
-            receipt = OfficialRelay().read(now)
+            receipt = OfficialRelay(allow_rest_fallback=False).read(now)
             ages = {name: now - receipt[name]["fetched_at"] for name in ("stats", "highest") if name in receipt}
             if len(ages) == 2 and max(ages.values()) <= MAX_RECEIPT_AGE:
                 return {"state": "fresh", "receipt_ages": ages}

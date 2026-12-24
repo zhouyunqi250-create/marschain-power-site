@@ -155,6 +155,15 @@ def compose(root: Path, seeds: dict, metrics: MetricStore, *, production: bool =
     return payload, report
 
 
+def _next_minute_delay(now: float) -> float:
+    # Start after the :12 exchange poll and the usual :40 Aster receipt plus
+    # its ten-second market update. Never wait for a particular venue.
+    delay = (54 - now) % 60
+    # The first pass after a restart runs immediately. Avoid a second pass
+    # right on its heels if the service was restarted near the boundary.
+    return delay + 60 if delay < 5 else delay
+
+
 def run(root: Path, rpc_url: str, origin: str, interval: int, loop: bool, rebuild: bool, *, production: bool = False,
         source_root: Path | None = None) -> None:
     if source_root is not None and (production or source_root.resolve() == root.resolve()):
@@ -199,7 +208,10 @@ def run(root: Path, rpc_url: str, origin: str, interval: int, loop: bool, rebuil
                 raise
         if not loop:
             return
-        time.sleep(max(1, interval - (time.monotonic() - began)))
+        if production and interval == 60:
+            time.sleep(_next_minute_delay(time.time()))
+        else:
+            time.sleep(max(1, interval - (time.monotonic() - began)))
 
 
 def main():

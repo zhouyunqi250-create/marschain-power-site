@@ -2,7 +2,8 @@
 Description=Publish a completed MarsChain minute snapshot promptly
 
 [Path]
-PathChanged=%h/marschain-rank-preview/site/data/latest.json
+# Written atomically after latest.json, including its version and validation state.
+PathChanged=%h/marschain-rank-preview/state/publisher-status.json
 Unit=marschain-rank-cloud-publish.service
 
 [Install]

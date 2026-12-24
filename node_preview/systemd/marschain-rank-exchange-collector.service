@@ -1,5 +1,5 @@
 [Unit]
-Description=MarsChain KTX and LBank public spot market collector
+Description=MarsChain KTX, LBank and Aster public spot market collector
 After=network-online.target
 Wants=network-online.target
 

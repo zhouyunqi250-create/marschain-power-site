@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
+import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -56,18 +59,50 @@ def collect(root: Path) -> dict:
     state = root / "state"
     private = state / "aster-market-relay"
     private.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Serialize this relay only. The kernel releases this lock on timeout or exit.
+    with (private / "relay.flock").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with tempfile.TemporaryDirectory(prefix="aster-", dir=os.environ.get("RUNTIME_DIRECTORY") or None) as tmp:
+            return _collect_slot(state, private, Path(tmp))
+
+
+def _request_transport(private: Path, scratch: Path) -> GitTransport:
+    """Avoid a locked repository before GitTransport writes its local config."""
+    config = Config(REPOSITORY, branch=REQUEST_BRANCH, prefix="request")
+    for base in (private, private / "reserve"):
+        repo = base / f"{config.identity()}.git"
+        if base.is_symlink() or repo.is_symlink():
+            raise BackupError("Aster request cache must not be a symlink")
+        # Do not remove any Git locks, even if they look old. A background Git
+        # task could still own them. Reuse a separate request cache instead.
+        if (any((repo / name).exists() for name in
+                ("shallow.lock", "config.lock", "FETCH_HEAD.lock", "packed-refs.lock"))
+                or any((repo / "refs").rglob("*.lock"))):
+            print(json.dumps({"state": "bypassing_locked_request_cache",
+                              "cache": "primary" if base == private else "reserve"}), flush=True)
+            continue
+        base.mkdir(mode=0o700, exist_ok=True)
+        return GitTransport(config, base)
+    return GitTransport(config, scratch)
+
+
+def _collect_slot(state: Path, private: Path, scratch: Path) -> dict:
     now = int(time.time())
     slot = now // INTERVAL * INTERVAL
     if now - slot > 60:
         raise BackupError("Aster request started too late for this two-minute slot")
-    request = GitTransport(Config(REPOSITORY, branch=REQUEST_BRANCH, prefix="request"), private)
-    reader = GitTransport(Config(REPOSITORY, branch=DATA_BRANCH, prefix="receipt"), private)
+    request = _request_transport(private, scratch)
+    # The data branch is one small, parentless receipt. Reuse the reader within
+    # this slot only, so a killed fetch cannot block a subsequent two-minute slot.
+    reader = GitTransport(Config(REPOSITORY, branch=DATA_BRANCH, prefix="receipt"), scratch)
     commit = request_market(request, slot)
     print(json.dumps({"state": "requested", "slot": slot, "request_commit": commit}), flush=True)
     deadline = slot + INTERVAL - 5
     while time.time() < deadline:
         data = read_receipt(reader, slot, commit)
         if data is not None:
+            if time.time() >= deadline:
+                break
             atomic_json(state / ASTER_GITHUB_FILE, data)
             return {"state": "received", "slot": slot, "request_commit": commit,
                     "quote_at": data["quote"]["source_at"], "depth_at": data["quote"]["depth_source_at"],
