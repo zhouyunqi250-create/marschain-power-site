@@ -13,7 +13,7 @@ from marschain_power_rank import format_beijing_datetime
 from node_preview.bootstrap import atomic_json
 from node_preview.chain import RPC
 from node_preview.collector import read_status
-from node_preview.exchange_quotes import load_public_snapshot as load_exchange_quotes
+from node_preview.exchange_quotes import load_publication_snapshot as load_exchange_quotes
 from node_preview.frontend import build_preview, public_payload
 from node_preview.metrics import MetricStore
 from node_preview.share_report import build_share_report

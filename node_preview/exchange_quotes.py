@@ -460,6 +460,31 @@ def _read_aster_github_quote(state: Path, checked_at: str) -> dict | None:
         return None
 
 
+def load_publication_snapshot(root: Path) -> dict | None:
+    """Pick up a verified Aster delivery even while the other venues are polling."""
+    snapshot = load_public_snapshot(root)
+    if snapshot is None:
+        return None
+    # Do not write the collector's file, advance its timestamp or wait on I/O
+    # from other venues. Only the relay writes the matched receipt atomically.
+    now = datetime.now(timezone.utc)
+    fresh = _read_aster_github_quote(root / "state", now.isoformat(timespec="milliseconds"))
+    if fresh is None:
+        return snapshot
+    prior = snapshot["quotes"][-1]
+    if ((prior["received_at"] and fresh["received_at"] <= prior["received_at"])
+            or (prior["source_at"] and fresh["source_at"] < prior["source_at"])):
+        return snapshot
+    if prior["depth_source_at"] and fresh["depth_source_at"] < prior["depth_source_at"]:
+        fresh = {**fresh, **{key: prior[key] for key in DEPTH_FIELDS}, "depth_status": "retained"}
+    try:
+        return validate_public_snapshot({**snapshot, "quotes": [*snapshot["quotes"][:-1], fresh]}, now=now)
+    except ValueError:
+        # Never allow a receipt incompatible with this collection window
+        # to interrupt the independently verified power and holder rankings.
+        return snapshot
+
+
 def update_quotes(root: Path, *, aster_github: bool = False) -> dict:
     """Write one collection result while preserving each venue's last valid receipt."""
     state = root / "state"
