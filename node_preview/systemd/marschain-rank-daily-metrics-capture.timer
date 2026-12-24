@@ -1,0 +1,11 @@
+[Unit]
+Description=MarsChain daily cutoff capture with rapid retries
+
+[Timer]
+OnCalendar=*-*-* 08:00..09:30 Asia/Shanghai
+OnCalendar=*-*-* *:12,42:30 Asia/Shanghai
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

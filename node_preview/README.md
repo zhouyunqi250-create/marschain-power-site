@@ -88,7 +88,12 @@ Mac 关闭时服务器仍运行；在服务器桌面可直接访问同一 URL。
 - `github_backup` 将每日归档中的原始 `public.json`、`manifest.json` 保存至独立的
   `node-snapshots` 分支。完整地址文件、余额、数据库不会上传公开仓库。
   使用 `~/.config/marschain-rank/github-backup.env` 和服务器自己的仓库部署密钥。
-  这条现有 08:00 日结备份仍只包含算力榜；持币分钟结果不拼入不同截止时点的历史日结。
+  独立的 daily-metrics-capture 定时任务先在本地固定汇总，daily-metrics-publish 核验主档回执后才往同一日期目录追加两种凭证。
+  `address-sample.json` 记录官方地址总数、近截点实际接收时间及偏差（最多 90 秒）。
+  `holder-summary.json` 使用与算力日结相同的确认区块，保存已收录非系统地址数、
+  前 100 名合计、非系统总额（均为 wei 整数字符串）及百分比，不包含持币明细。
+  启用当天已超过十分钟采集窗口的，持币汇总从下一次日结开始。缺样或区块不符不替代。
+  持币从 08:00:30 起每分钟重试，地址待 90 秒采样窗口关闭后固定。08:03:10 首次尝试发布，每五分钟检查待办。每份凭证单独记回执，失败重试沿用冻结文件。见 `state/daily-metrics-{capture,publish}-status.json`。
   日结服务成功后立即触发备份；五分钟 timer 重试尚未成功的固定快照，校验远端字节后记录回执。
 - 工作数据库与完整归档继续保留在服务器私有目录。GitHub 公共快照不能替代采集数据库。
 - 正式模式使用 `systemd/production/` 的 publisher drop-in，保留原有百度统计配置，去掉预览标签。

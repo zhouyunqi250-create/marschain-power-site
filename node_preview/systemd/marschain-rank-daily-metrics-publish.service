@@ -1,0 +1,13 @@
+[Unit]
+Description=Append verified aggregate proofs to MarsChain daily archives
+After=network-online.target marschain-rank-preview-github-backup.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/marschain-rank-preview/app
+EnvironmentFile=%h/.config/marschain-rank/github-backup.env
+ExecStart=/usr/bin/python3 -m node_preview.daily_metrics --root %h/marschain-rank-preview --publish
+Nice=10
+NoNewPrivileges=true
+UMask=0077
+TimeoutStartSec=20min

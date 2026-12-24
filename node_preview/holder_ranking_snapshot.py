@@ -60,6 +60,10 @@ def decode_rpc_batch(data: object, expected_count: int) -> list:
         if type(identifier) is not int or not 0 <= identifier < expected_count or identifier in indexed:
             raise RuntimeError("Unexpected or duplicate JSON-RPC response id")
         if "error" in item or "result" not in item:
+            from node_preview.freeze import _historical_state_unavailable
+            error = item.get("error")
+            if isinstance(error, dict) and _historical_state_unavailable(RuntimeError(error.get("message", ""))):
+                raise RuntimeError("historical state unavailable")
             raise RuntimeError("JSON-RPC response failed or lacks a result")
         indexed[identifier] = item["result"]
     if len(indexed) != expected_count:
@@ -117,7 +121,8 @@ def block_header(value: object, expected_number: int) -> dict:
 def collect_snapshot(sources: list[Path], *, rpc: Callable | None = None,
                      max_seconds: float = 180, batch_size: int = 200, workers: int = 4,
                      clock: Callable = time.monotonic, wall_clock: Callable = time.time,
-                     progress: Callable | None = None) -> dict:
+                     progress: Callable | None = None,
+                     pinned_block: tuple[int, str, int] | None = None) -> dict:
     """Acquire every address at one confirmed block before returning artifacts.
 
     Inject rpc and clocks for deterministic offline audits. The normal CLI uses
@@ -149,8 +154,19 @@ def collect_snapshot(sources: list[Path], *, rpc: Callable | None = None,
     block_number = quantity(head, "chain head") - CONFIRMATIONS
     if block_number < 0:
         raise RuntimeError("Chain has insufficient confirmed blocks")
+    if pinned_block is not None:
+        if (not isinstance(pinned_block, tuple) or len(pinned_block) != 3
+                or type(pinned_block[0]) is not int or not 0 <= pinned_block[0] <= block_number
+                or not isinstance(pinned_block[1], str) or not HASH.fullmatch(pinned_block[1])
+                or type(pinned_block[2]) is not int or pinned_block[2] < 0):
+            raise ValueError("Invalid or unconfirmed pinned block")
+        block_number = pinned_block[0]
     block_tag = hex(block_number)
     header = block_header(call([("eth_getBlockByNumber", [block_tag, False])])[0], block_number)
+    if pinned_block is not None and (
+            header["hash"].lower() != pinned_block[1].lower()
+            or quantity(header["timestamp"], "block timestamp") != pinned_block[2]):
+        raise RuntimeError("Pinned block does not match daily cutoff")
     address_list = sorted(addresses - SYSTEM_ADDRESSES)
     batches = iter(address_list[i:i + batch_size] for i in range(0, len(address_list), batch_size))
     balances: dict[str, int] = {}

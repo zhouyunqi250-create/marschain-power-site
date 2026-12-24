@@ -1,0 +1,10 @@
+[Unit]
+Description=Retry pending MarsChain daily summaries after main archive checks
+
+[Timer]
+OnCalendar=*-*-* *:03/5:10 Asia/Shanghai
+AccuracySec=2s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
