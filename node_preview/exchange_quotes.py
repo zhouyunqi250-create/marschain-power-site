@@ -43,6 +43,8 @@ REQUEST_TIMEOUT = 6
 COLLECTION_TIMEOUT = 10
 MAX_BODY_BYTES = 65536
 MAX_SNAPSHOT_BYTES = 8192
+MAX_PUBLICATION_BYTES = 4 * 1024 * 1024
+RECEIPT_LATE_AFTER = timedelta(seconds=150)
 SNAPSHOT_FILE = "exchange-quotes.json"
 ASTER_GITHUB_FILE = "aster-github-market.json"
 ASTER_GITHUB_MAX_AGE = timedelta(minutes=3)
@@ -349,44 +351,40 @@ def validate_public_snapshot(value: object, *, now: datetime | None = None) -> d
                 or quote["exchange"] != exchange or quote["symbol"] != "MARS/USDT"
                 or quote["source_time_kind"] != MARKETS[exchange][0]):
             raise ValueError("Invalid exchange quote identity")
-        status = quote["status"]
-        if status == "unavailable":
-            if any(quote[key] is not None for key in (*AMOUNT_FIELDS, "source_at", "received_at")):
-                raise ValueError("Unavailable exchange quote carries prices or times")
-            continue
-        if status not in ("ok", "stale", "retained"):
-            raise ValueError("Invalid exchange quote status")
-        source = _timestamp(quote["source_at"])
-        received = _timestamp(quote["received_at"])
-        if (received > min(current, checked_at + timedelta(seconds=COLLECTION_TIMEOUT)) + MAX_CLOCK_SKEW
-                or source > received + MAX_CLOCK_SKEW):
-            raise ValueError("Exchange quote clocks are inconsistent")
         earliest = checked_at - ASTER_GITHUB_MAX_AGE if exchange == "Aster" else checked_at
-        if status != "retained" and (received < earliest or (status == "stale") != (received - source > STALE_AFTER)):
-            raise ValueError("Exchange quote age and status disagree")
+        latest = min(current, checked_at + timedelta(seconds=COLLECTION_TIMEOUT)) + MAX_CLOCK_SKEW
+        # The order book is independently usable even if there is no ticker.
+        for prefix in ("", "depth_"):
+            status = quote[prefix + "status"]
+            if status == "unavailable":
+                if any(quote[prefix + key] is not None for key in ("source_at", "received_at")):
+                    raise ValueError("Unavailable observation carries times")
+                continue
+            if status not in ("ok", "stale", "retained"):
+                raise ValueError("Invalid exchange observation status")
+            source = _timestamp(quote[prefix + "source_at"])
+            received = _timestamp(quote[prefix + "received_at"])
+            if received > latest or source > min(received, current) + MAX_CLOCK_SKEW:
+                raise ValueError("Exchange observation clocks are inconsistent")
+            if status != "retained" and (received < earliest or (status == "stale") != (received - source > STALE_AFTER)):
+                raise ValueError("Exchange observation age and status disagree")
         for key in AMOUNT_FIELDS:
             amount = quote[key]
             price = key == "price_usdt"
-            if amount is None and not price:
-                continue
-            if not isinstance(amount, str) or amount != _amount(amount, positive=price):
+            if quote["status"] == "unavailable":
+                if amount is not None:
+                    raise ValueError("Unavailable exchange quote carries amounts")
+            elif (price or amount is not None) and (not isinstance(amount, str) or amount != _amount(amount, positive=price)):
                 raise ValueError("Invalid exchange quote amount")
+        if quote["depth_group"] != "0.01":
+            raise ValueError("Unsupported exchange depth grouping")
         depth_status = quote["depth_status"]
         if depth_status == "unavailable":
             if any(quote[key] is not None for key in ("buy_depth_mars", "sell_depth_mars",
                                                       "buy_depth_levels", "sell_depth_levels",
                                                       "depth_source_at", "depth_received_at")):
                 raise ValueError("Unavailable exchange depth carries values")
-        elif depth_status in ("ok", "stale", "retained"):
-            depth_source = _timestamp(quote["depth_source_at"])
-            depth_received = _timestamp(quote["depth_received_at"])
-            if depth_source > depth_received + MAX_CLOCK_SKEW:
-                raise ValueError("Exchange depth clocks are inconsistent")
-            if depth_status != "retained" and (depth_received < earliest
-                    or (depth_status == "stale") != (depth_received - depth_source > STALE_AFTER)):
-                raise ValueError("Exchange depth age and status disagree")
-            if quote["depth_group"] != "0.01":
-                raise ValueError("Unsupported exchange depth grouping")
+        else:
             for key in ("buy_depth_mars", "sell_depth_mars"):
                 amount = quote[key]
                 if not isinstance(amount, str) or amount != _amount(amount):
@@ -394,12 +392,10 @@ def validate_public_snapshot(value: object, *, now: datetime | None = None) -> d
             for key in ("buy_depth_levels", "sell_depth_levels"):
                 if type(quote[key]) is not int or not 0 <= quote[key] <= 1000:
                     raise ValueError("Invalid exchange depth level count")
-        else:
-            raise ValueError("Invalid exchange depth status")
     return {"schema": 1, "checked_at": value["checked_at"], "quotes": [dict(quote) for quote in quotes]}
 
 
-def load_public_snapshot(root: Path) -> dict | None:
+def load_public_snapshot(root: Path, *, now: datetime | None = None) -> dict | None:
     path = root / "state" / SNAPSHOT_FILE
     try:
         metadata = path.lstat()
@@ -416,8 +412,9 @@ def load_public_snapshot(root: Path) -> dict | None:
             if isinstance(value, dict) and isinstance(value.get("quotes"), list):
                 exchanges = [item.get("exchange") for item in value["quotes"] if isinstance(item, dict)]
                 if exchanges == ["KTX", "LBank"]:
-                    value = {**value, "quotes": [*value["quotes"], _unavailable("Aster")]}
-            return validate_public_snapshot(value)
+                    blank = _unavailable("Aster")
+                    value = {**value, "quotes": [*value["quotes"], {k: blank[k] for k in PUBLIC_QUOTE_FIELDS}]}
+            return validate_public_snapshot(value, now=now)
     except (OSError, ValueError, RecursionError):
         pass
     return None
@@ -449,40 +446,110 @@ def validate_aster_github_receipt(data: object, *, now: datetime | None = None) 
     return data
 
 
-def _read_aster_github_quote(state: Path, checked_at: str) -> dict | None:
+def _read_aster_receipt(state: Path, checked_at: str) -> dict | None:
     try:
-        with (state / ASTER_GITHUB_FILE).open("rb") as file:
+        path = state / ASTER_GITHUB_FILE
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return None
+        with path.open("rb") as file:
             raw = file.read(MAX_SNAPSHOT_BYTES + 1)
         if len(raw) > MAX_SNAPSHOT_BYTES:
             return None
-        return validate_aster_github_receipt(json.loads(raw), now=_timestamp(checked_at))["quote"]
+        return validate_aster_github_receipt(json.loads(raw), now=_timestamp(checked_at))
     except (OSError, ValueError, RecursionError):
         return None
 
 
-def load_publication_snapshot(root: Path) -> dict | None:
-    """Pick up a verified Aster delivery even while the other venues are polling."""
-    snapshot = load_public_snapshot(root)
-    if snapshot is None:
-        return None
-    # Do not write the collector's file, advance its timestamp or wait on I/O
-    # from other venues. Only the relay writes the matched receipt atomically.
-    now = datetime.now(timezone.utc)
-    fresh = _read_aster_github_quote(root / "state", now.isoformat(timespec="milliseconds"))
-    if fresh is None:
-        return snapshot
-    prior = snapshot["quotes"][-1]
-    if ((prior["received_at"] and fresh["received_at"] <= prior["received_at"])
-            or (prior["source_at"] and fresh["source_at"] < prior["source_at"])):
-        return snapshot
-    if prior["depth_source_at"] and fresh["depth_source_at"] < prior["depth_source_at"]:
-        fresh = {**fresh, **{key: prior[key] for key in DEPTH_FIELDS}, "depth_status": "retained"}
+def _last_publication(root: Path, now: datetime) -> dict | None:
+    """Use the publisher's atomic local output as a restart-safe high-water mark."""
+    path = root / "site/data/latest.json"
     try:
-        return validate_public_snapshot({**snapshot, "quotes": [*snapshot["quotes"][:-1], fresh]}, now=now)
+        meta = path.lstat()
+        if not stat.S_ISREG(meta.st_mode) or meta.st_size > MAX_PUBLICATION_BYTES:
+            return None
+        with path.open("rb") as stream:
+            body = stream.read(MAX_PUBLICATION_BYTES + 1)
+        if len(body) <= MAX_PUBLICATION_BYTES:
+            document = json.loads(body)
+            if isinstance(document, dict):
+                return validate_public_snapshot(document.get("exchange_quotes"), now=now)
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
+def _observation_time(quote: dict, prefix: str) -> tuple[str, str]:
+    # All inputs use the validated UTC millisecond format.
+    return quote[prefix + "source_at"] or "", quote[prefix + "received_at"] or ""
+
+
+def _retain_newer(quote: dict, previous: dict) -> dict:
+    """Compare the two source clocks separately, preserving the original receipt times."""
+    result = dict(quote)
+    for prefix, fields in (("", (*AMOUNT_FIELDS, "source_at", "received_at")), ("depth_", DEPTH_FIELDS)):
+        if _observation_time(previous, prefix) > _observation_time(quote, prefix):
+            result.update({key: previous[key] for key in fields})
+            result[prefix + "status"] = "retained"
+    return result
+
+
+def _retained(quote: dict) -> dict:
+    result = dict(quote)
+    for key in ("status", "depth_status"):
+        if result[key] != "unavailable":
+            result[key] = "retained"
+    return result
+
+
+def load_publication_snapshot(root: Path, *, now: datetime | None = None) -> dict | None:
+    """Never roll back an already published observation if collection stalls."""
+    now = datetime.now(timezone.utc) if now is None else now
+    snapshot = load_public_snapshot(root, now=now)
+    previous = _last_publication(root, now)
+    receipt = _read_aster_receipt(root / "state", now.isoformat(timespec="milliseconds"))
+    if snapshot is None:
+        if previous:
+            snapshot = {**previous, "quotes": [_retained(q) for q in previous["quotes"]]}
+        elif receipt:
+            blanks = [_unavailable(name) for name in MARKETS]
+            snapshot = {"schema": 1, "checked_at": receipt["checked_at"],
+                        "quotes": [{k: q[k] for k in PUBLIC_QUOTE_FIELDS} for q in blanks]}
+        else:
+            return None
+
+    checked = snapshot["checked_at"]
+    quotes = [dict(q) for q in snapshot["quotes"]]
+    if receipt:
+        prior, fresh = quotes[-1], receipt["quote"]
+        # A valid same-slot receipt remains usable on subsequent publications,
+        # including when the collector file is missing. Only replace the side
+        # whose own source and receipt clocks win the comparison.
+        if any(_observation_time(fresh, p) >= _observation_time(prior, p) for p in ("", "depth_")):
+            # A relay may keep working while the other collector is down. Use
+            # the real relay check time if it no longer fits the polling window.
+            latest = _timestamp(checked) + timedelta(seconds=COLLECTION_TIMEOUT) + MAX_CLOCK_SKEW
+            if max(_timestamp(fresh[k]) for k in ("received_at", "depth_received_at")) > latest:
+                checked = receipt["checked_at"]
+                quotes = [_retained(q) for q in quotes]
+            quotes[-1] = _retain_newer(fresh, prior)
+
+    if previous:
+        if checked < previous["checked_at"]:
+            checked = previous["checked_at"]
+            quotes = [_retained(q) for q in quotes]
+        quotes = [_retain_newer(q, last) for q, last in zip(quotes, previous["quotes"])]
+    for quote in quotes:
+        for prefix in ("", "depth_"):
+            if quote[prefix + "status"] == "ok" and (
+                    now - _timestamp(quote[prefix + "received_at"]) > RECEIPT_LATE_AFTER
+                    or now - _timestamp(quote[prefix + "source_at"]) > STALE_AFTER):
+                quote[prefix + "status"] = "retained"
+    try:
+        return validate_public_snapshot({"schema": 1, "checked_at": checked, "quotes": quotes}, now=now)
     except ValueError:
-        # Never allow a receipt incompatible with this collection window
-        # to interrupt the independently verified power and holder rankings.
-        return snapshot
+        # The ranking must still publish if separately valid inputs cannot be combined.
+        fallback = previous or snapshot
+        return {**fallback, "quotes": [_retained(q) for q in fallback["quotes"]]}
 
 
 def update_quotes(root: Path, *, aster_github: bool = False) -> dict:
@@ -494,9 +561,9 @@ def update_quotes(root: Path, *, aster_github: bool = False) -> dict:
         previous = load_public_snapshot(root)
         result = collect_quotes(direct_aster=False) if aster_github else collect_quotes()
         if aster_github:
-            hosted_quote = _read_aster_github_quote(state, result["checked_at"])
-            if hosted_quote is not None:
-                result["quotes"][-1] = hosted_quote
+            receipt = _read_aster_receipt(state, result["checked_at"])
+            if receipt is not None:
+                result["quotes"][-1] = receipt["quote"]
         if previous and result["checked_at"] < previous["checked_at"]:
             return previous
         prior_quotes = {quote["exchange"]: quote for quote in previous["quotes"]} if previous else {}
@@ -512,17 +579,7 @@ def update_quotes(root: Path, *, aster_github: bool = False) -> dict:
                           "depth_source_at": quote.get("depth_source_at"),
                           "depth_received_at": quote.get("depth_received_at")})
             prior = prior_quotes.get(quote["exchange"])
-            if prior and prior["source_at"] and (quote["source_at"] is None or quote["source_at"] < prior["source_at"]):
-                quote = {**prior, "status": "retained"}
-                if prior.get("depth_source_at"):
-                    quote["depth_status"] = "retained"
-            elif prior and prior.get("depth_source_at") and (
-                    quote.get("depth_source_at") is None
-                    or quote["depth_source_at"] < prior["depth_source_at"]):
-                for key in DEPTH_FIELDS:
-                    quote[key] = prior[key]
-                quote["depth_status"] = "retained"
-            quotes.append(quote)
+            quotes.append(_retain_newer(quote, prior) if prior else quote)
         snapshot = validate_public_snapshot({"schema": 1, "checked_at": result["checked_at"], "quotes": quotes})
         atomic_json(state / SNAPSHOT_FILE, snapshot)
         return snapshot
