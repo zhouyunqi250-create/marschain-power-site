@@ -136,10 +136,18 @@ PUBLIC_SOURCE_KEYS = frozenset({
 })
 
 
+def _browser_power(value: Any) -> Any:
+    # JSON.parse rounds large numeric literals before the ranking can use BigInt.
+    return str(value) if type(value) is int and value >= 1 << 53 else value
+
+
 def _public_meta(value: dict) -> dict:
     scalar = (str, int, float, bool, type(None))
     meta = {key: copy.deepcopy(item) for key, item in value.items()
             if key in PUBLIC_META_FIELDS and isinstance(item, scalar)}
+    for key in ("network_total_power", "discovered_total_power"):
+        if key in meta:
+            meta[key] = _browser_power(meta[key])
     if meta.get("period_statistics_schema") == 2:
         # A display string is not evidence of an available numeric value. The
         # independent period refresh may recover power before burns/addresses.
@@ -450,7 +458,7 @@ def public_payload(payload: dict) -> dict:
         rows.append({
             "rank": row.get("rank", index),
             "address": str(row.get("address") or ""),
-            "power": row.get("power"),
+            "power": _browser_power(row.get("power")),
         })
     public = {"meta": meta, "rows": rows}
     desktop = _desktop_view(public)

@@ -36,6 +36,33 @@ def fixture():
 
 
 class FrontendTests(unittest.TestCase):
+    def test_ranking_power_is_lossless_in_minute_data_and_both_pages(self):
+        raw = fixture()
+        total = 14110719379758279
+        raw["meta"].update(network_total_power=total, discovered_total_power=total)
+        raw["rows"][0]["power"] = (1 << 53) + 1
+        public = public_payload(raw)
+        self.assertEqual(raw["meta"]["network_total_power"], total)
+        snapshots = [json.loads(json.dumps(public))]
+        with tempfile.TemporaryDirectory() as temp:
+            build_preview(public, temp, production=True)
+            for page in ("index.html", "m/index.html"):
+                html = (Path(temp) / page).read_text(encoding="utf-8")
+                seed = re.search(r'<script id="rankData" type="application/json">(.*?)</script>', html, re.S)
+                self.assertIsNotNone(seed)
+                snapshots.append(json.loads(seed.group(1)))
+        for snapshot in snapshots:
+            for field in ("network_total_power", "discovered_total_power"):
+                self.assertEqual(snapshot["meta"][field], str(total))
+            self.assertEqual(snapshot["rows"][0]["power"], str((1 << 53) + 1))
+
+    def test_power_wire_format_changes_only_above_safe_integer_limit(self):
+        data = fixture()
+        data["meta"].update(network_total_power=(1 << 53) - 1, discovered_total_power=1 << 53)
+        meta = public_payload(data)["meta"]
+        self.assertEqual(meta["network_total_power"], (1 << 53) - 1)
+        self.assertEqual(meta["discovered_total_power"], str(1 << 53))
+
     def test_public_data_boundary(self):
         public = public_payload(fixture())
         encoded = json.dumps(public)

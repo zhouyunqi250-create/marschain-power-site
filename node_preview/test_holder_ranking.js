@@ -184,6 +184,15 @@ test('power summary sums all top 100 powers as BigInt without Number rounding', 
   const expected = data.rows.reduce((total, row) => total + BigInt(row.power), 0n);
   assert.deepEqual(core.powerSummary(data), {count: 101, total: expected, denominator: BigInt(data.meta.network_total_power)});
 });
+test('power share survives JSON transport above the safe integer limit', () => {
+  const data = powerFixture();
+  data.meta.network_total_power = '14110719379758279';
+  data.rows.forEach((row, i) => {row.power = i === 0 ? '48320641590338' : '48320641590284';});
+  const summary = core.powerSummary(JSON.parse(JSON.stringify(data)));
+  assert.equal(summary.total, 4832064159028454n);
+  assert.equal(summary.denominator, 14110719379758279n);
+  assert.equal(core.share(summary.total, summary.denominator), '34.2439%');
+});
 test('power summary accepts safe numeric power fields and complete short rankings', () => {
   const data = powerFixture(2);
   data.rows[0].power = 30; data.rows[1].power = 20; data.meta.network_total_power = 100;
@@ -199,6 +208,7 @@ for (const [name, mutate] of [
   ['invalid address', x => {x.rows[0].address = 'bad';}],
   ['ascending power', x => {x.rows[0].power = '0';}],
   ['zero denominator', x => {x.meta.network_total_power = '0';}],
+  ['unsafe numeric denominator', x => {x.meta.network_total_power = Number.MAX_SAFE_INTEGER + 1;}],
   ['insufficient denominator', x => {x.meta.network_total_power = '1';}],
 ]) {
   test(`power summary rejects ${name}`, () => {const data = powerFixture(); mutate(data); assert.equal(core.powerSummary(data), null);});
