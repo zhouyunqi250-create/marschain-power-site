@@ -15,6 +15,7 @@
     topShare: ['本榜 TOP100 占比', 'This Top 100 Share', 'この上位100件の比率', '현재 상위 100개 비중'],
     powerTopTotal: ['本榜 TOP100 算力合计', 'Top 100 Total Power', '上位100件の演算力合計', '상위 100개 연산력 합계'],
     powerTopShare: ['本榜 TOP100 算力占比', 'Top 100 Power Share', '上位100件の演算力比率', '상위 100개 연산력 비중'],
+    powerShare: ['算力占比', 'Power Share', '演算力比率', '연산력 비중'],
     networkCountNote: ['官方浏览器公布的全网地址总数。', 'Total network address count published by the official explorer.', '公式エクスプローラーが公表するネットワーク全体のアドレス数です。', '공식 탐색기에서 제공하는 전체 네트워크 주소 수입니다.'],
     powerShareNote: ['前100名算力合计 ÷ 同一快照的全网总算力。', 'Top 100 total power divided by network total power from the same snapshot.', '同じスナップショットの上位100件の演算力合計 ÷ ネットワーク総演算力。', '동일 스냅샷의 상위 100개 연산력 합계 ÷ 네트워크 전체 연산력입니다.'],
     number: ['名次', 'Rank', '順位', '순위'],
@@ -129,16 +130,16 @@
       const rows = input?.rows;
       const denominator = integer(input?.meta?.network_total_power);
       if (!positiveInteger(count) || !Array.isArray(rows) || rows.length !== Math.min(100, count) || denominator === null || denominator <= 0n) return null;
-      const seen = new Set();
+      const powerByAddress = new Map();
       let previous = null, total = 0n;
       for (const row of rows) {
         const value = integer(row?.power);
         const address = typeof row?.address === 'string' ? row.address.toLowerCase() : '';
-        if (value === null || !/^0x[0-9a-f]{40}$/.test(address) || seen.has(address) || (previous !== null && value > previous)) return null;
-        seen.add(address); previous = value; total += value;
+        if (value === null || !/^0x[0-9a-f]{40}$/.test(address) || powerByAddress.has(address) || (previous !== null && value > previous)) return null;
+        powerByAddress.set(address, value); previous = value; total += value;
       }
       if (total > denominator) return null;
-      return {count, total, denominator};
+      return {count, total, denominator, powerByAddress};
     };
     return {WEI, SYSTEM, COPY, languages, normalizeLanguage, resolveLanguage, text, decimal, commas, exact, balance, share, timestamp, validateSnapshot, paginate, powerSummary};
   })();
@@ -208,12 +209,38 @@
     const publishedRankPayload = () => {
       try {return JSON.parse(document.getElementById('rankData')?.textContent || '{}');} catch (_) {return {};}
     };
+    const renderPowerShares = summary => {
+      if (!powerGrid) return;
+      const label = t('powerShare');
+      // Match the displayed address, never a previous occupant of its rank.
+      for (const card of powerGrid.children) {
+        const amount = card.querySelector('.rank-top strong, .m-rank-top strong');
+        if (!amount) continue;
+        const address = card.querySelector('code')?.textContent.trim().toLowerCase();
+        const value = summary?.powerByAddress.get(address);
+        let note = amount.querySelector('.hrp-card-share');
+        if (value === undefined) {
+          note?.remove();
+          continue;
+        }
+        if (!note) {
+          amount.classList.add('hrp-card-balance');
+          note = document.createElement('small');
+          note.className = 'hrp-card-share';
+          amount.append(note);
+        }
+        const ratio = core.share(value, summary.denominator);
+        // Separate text nodes let the locale pass recognize the complete label.
+        if (note.textContent !== label + ' ' + ratio) note.replaceChildren(label, ' ' + ratio);
+      }
+    };
     const renderPowerOverview = () => {
       const payload = publishedRankPayload();
       const networkCount = networkAddressLabel(payload);
       const holderCount = panel.querySelector('[data-hrp-network-count]');
       if (holderCount) holderCount.textContent = networkCount;
       const summary = core.powerSummary(payload);
+      renderPowerShares(summary);
       if (!summary) {powerOverview.hidden = true; return;}
       powerOverview.innerHTML = `<div title="${esc(t('networkCountNote'))}"><span>${esc(t('addresses'))}</span><b data-hrp-network-count>${esc(networkCount)}</b></div><div><span>${esc(t('powerTopTotal'))}</span><b title="${esc(commas(summary.total))}">${esc(balance(summary.total * core.WEI))}</b></div><div title="${esc(t('powerShareNote'))}"><span>${esc(t('powerTopShare'))}</span><b>${esc(core.share(summary.total, summary.denominator))}</b></div>`;
       powerOverview.hidden = false;

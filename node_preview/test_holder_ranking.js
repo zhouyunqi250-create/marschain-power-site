@@ -159,6 +159,8 @@ test('all visible copy has four complete translations, official network-count la
     for (const lang of core.languages) assert.notEqual(core.text(key, lang), key, `${key}/${lang}`);
   }
   assert.equal(core.text('addresses', 'zh'), '全网地址');
+  assert.deepEqual(core.languages.map(lang => core.text('powerShare', lang)),
+    ['算力占比', 'Power Share', '演算力比率', '연산력 비중']);
   const source = fs.readFileSync(path.join(__dirname, 'holder_ranking.js'), 'utf8');
   assert.doesNotMatch(source, /data-hrp-search|hrp-search|搜索本榜地址|Search this ranking/);
   assert.match(source, /<h2>TOP100<\/h2>/);
@@ -182,7 +184,8 @@ test('Chinese balance time is UTC+8; the other three languages use UTC', () => {
 test('power summary sums all top 100 powers as BigInt without Number rounding', () => {
   const data = powerFixture();
   const expected = data.rows.reduce((total, row) => total + BigInt(row.power), 0n);
-  assert.deepEqual(core.powerSummary(data), {count: 101, total: expected, denominator: BigInt(data.meta.network_total_power)});
+  const powerByAddress = new Map(data.rows.map(row => [row.address, BigInt(row.power)]));
+  assert.deepEqual(core.powerSummary(data), {count: 101, total: expected, denominator: BigInt(data.meta.network_total_power), powerByAddress});
 });
 test('power share survives JSON transport above the safe integer limit', () => {
   const data = powerFixture();
@@ -196,7 +199,24 @@ test('power share survives JSON transport above the safe integer limit', () => {
 test('power summary accepts safe numeric power fields and complete short rankings', () => {
   const data = powerFixture(2);
   data.rows[0].power = 30; data.rows[1].power = 20; data.meta.network_total_power = 100;
-  assert.deepEqual(core.powerSummary(data), {count: 2, total: 50n, denominator: 100n});
+  const powerByAddress = new Map([[data.rows[0].address, 30n], [data.rows[1].address, 20n]]);
+  assert.deepEqual(core.powerSummary(data), {count: 2, total: 50n, denominator: 100n, powerByAddress});
+});
+test('individual shares follow the address and use the current network total across rank changes', () => {
+  const data = powerFixture(2);
+  const [a, b] = data.rows;
+  a.power = '9007199254740993'; b.power = '1';
+  data.meta.network_total_power = '36028797018963972';
+  const first = core.powerSummary(data);
+  assert.equal(core.share(first.powerByAddress.get(a.address), first.denominator), '25%');
+  assert.equal(core.share(first.powerByAddress.get(b.address), first.denominator), '<0.0001%');
+  data.meta.network_total_power = '72057594037927944';
+  b.power = '18014398509481986';
+  data.rows.reverse();
+  const next = core.powerSummary(data);
+  assert.equal(core.share(next.powerByAddress.get(a.address), next.denominator), '12.5%');
+  assert.equal(core.share(next.powerByAddress.get(b.address), next.denominator), '25%');
+  assert.equal(core.share(next.total, next.denominator), '37.5%');
 });
 for (const [name, mutate] of [
   ['zero count', x => {x.meta.positive_power_count = 0;}],
