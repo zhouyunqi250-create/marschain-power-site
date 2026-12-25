@@ -305,6 +305,7 @@
       snapshotUtcText: snapshotReady ? atTime(snapshotTime, 0) : MISSING,
       blockText: liveReady ? liveBlock.toLocaleString(locale) : MISSING,
       totalPower: compactInteger(powerValue),
+      equationMultiple: snapshotReady ? window.MarsReportEquation?.multiple(powerValue,liveTime,liveBlock,bundle.equationEnd) : null,
       perCoin: perCoinOkay ? compactNumber(required) : MISSING,
       oneYiOutput: perCoinOkay ? `${compactNumber(100000000 / required)}${choose('枚/日', ' MARS/day')}` : MISSING,
       top100Share,

@@ -114,7 +114,11 @@ const harness = (data, options = {}) => {
       return data;
     } },
     addEventListener(name, handler) { events.set(name, handler); },
-    setTimeout(handler) { handler(); return 0; },
+    setTimeout(handler,delay) {
+      if (options.schedule) return options.schedule(handler,delay);
+      handler(); return 0;
+    },
+    clearTimeout(id) { options.cancel?.(id); },
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'report_locales.js'), 'utf8'), { window });
   const renderers = (version) => Object.fromEntries(['zh', 'en', 'ja', 'ko'].map(language => {
@@ -137,6 +141,7 @@ const harness = (data, options = {}) => {
     }];
   }));
   if (options.snow) window.MarsReportSnow = { draw: options.snow };
+  if (options.equation) window.MarsReportEquation = { cutoff: options.equation };
   if (options.season) window.MarsSeasonReport = { draw: options.season };
   window.MarsBriefCompactRenderers = renderers('A');
   window.MarsReportRenderers = renderers('B');
@@ -170,6 +175,7 @@ const harness = (data, options = {}) => {
     },
     setBundle(next, options) { window.MarsShareReportPayload = bundle(next, options); },
     setRawBundle(next) { window.MarsShareReportPayload = next; },
+    receive(next) { window.MarsShareReportPayload = next; events.get('mars-share-report-data')(); },
     advance(seconds) { clock += seconds * 1000; },
   };
 };
@@ -853,4 +859,65 @@ test('a drawing failure falls back to a clean image with the same data', async (
   assert.equal(h.calls.render[0], h.calls.render[1]);
   assert.equal(h.calls.encoded, 1);
   assert.equal(await h.api.download(), true);
+});
+
+test('equation multiple uses exact starting power across closes and drops at the cutoff', () => {
+  const window = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'report_equation.js'), 'utf8'), { window });
+  const { multiple, cutoff } = window.MarsReportEquation;
+  const start = Date.parse('2026-12-25T08:00:00+08:00')/1000;
+  assert.equal(cutoff, start + 8*86400);
+  const height = 8686070n;
+  const power = 26005196150945231n;
+  for (const second of [start+39237, start+86400, cutoff-1]) {
+    assert.equal(multiple(power,second,height,undefined,second),'44.67');
+  }
+  for (const args of [[power,start-1,height], [power,start,8673011n], [Number(power),start+1,height],
+     [null,start+1,height], [power,cutoff,height], [power,start+1,height,cutoff,cutoff],
+     [power,start+1,height,start+1,start+1]]) {
+    assert.equal(multiple(...args),null);
+  }
+  assert.equal(multiple(582135463094693n*45n,start+10,height,cutoff,start+10),'45.00');
+});
+
+test('new equation block refreshes power and ratio together and an idle poster expires offline', async () => {
+  let timer, delay;
+  const h=harness(model({equationMultiple:'44.67'}),{
+    equation:SECOND+120, schedule(f,ms){ timer=f;delay=ms;return 1; },
+  });
+  await h.api.generate();
+  assert.equal(delay,120000);
+  h.advance(60);
+  const next=bundle(model({equationMultiple:'44.81',totalPower:'26,082.893万亿'}),{retrieved:SECOND+60});
+  next.live.meta.node_preview.source_block=1001;
+  h.receive(next);
+  await flush();
+  assert.equal(h.calls.render.length,2);
+  assert.equal(h.calls.render.at(-1).live.equationMultiple,'44.81');
+  assert.equal(h.calls.render.at(-1).live.totalPower,'26,082.893万亿');
+  assert.equal(delay,60000);
+  h.receive(next);await flush();
+  assert.equal(h.calls.render.length,2);
+  h.advance(60);
+  next.model.live.equationMultiple=null;
+  timer();await flush();
+  assert.equal(h.calls.render.length,3);
+  assert.equal(h.calls.render.at(-1).live.equationMultiple,null);
+  assert.equal(h.api.state().rendered.seasonTarget,null);
+});
+
+test('download or share at the equation cutoff cannot reuse the previous PNG', async () => {
+  for (const action of ['download','share']) {
+    const h=harness(model(),{equation:SECOND+1,schedule(){return 1;}});
+    const frame=bundle(model({equationMultiple:'44.81'}));
+    h.setRawBundle(frame);
+    await h.api.generate();
+    h.advance(1);
+    frame.model.live.equationMultiple=null;
+    await h.api[action]();
+    assert.equal(h.calls.encoded,2);
+    assert.equal(h.api.state().rendered.seasonTarget,null);
+    assert.equal(h.calls.downloads.length,action==='download'?1:0);
+    assert.equal(h.calls.shares.length,0);
+  }
 });

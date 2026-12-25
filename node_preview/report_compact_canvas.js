@@ -103,12 +103,23 @@
     text(zh ? `北京时间 ${live.snapshotTimeText}` : `${labels.snapshot}  ${live.snapshotTimeText} UTC`,
       728, 201, 328, 11, COLOR.muted, 550, 'right');
     if (zh) text(`UTC ${live.snapshotUtcText}`, 728, 220, 328, 11, COLOR.muted, 550, 'right');
-    // Longer translated labels get their own line above the large value.
-    text(labels.totalPower, 52, zh ? 282 : 245, zh ? 91 : 520, 16, COLOR.muted);
-    text(live.totalPower, zh ? 151 : 52, 283, zh ? 577 : 676, zh ? 56 : 43, COLOR.ink, 740);
-    line(302);
-    metric(labels.top100, live.top100Share, 52, 324, 323);
-    metric(labels.top100Holders, live.top100HolderShare, 393, 324, 335);
+    if (live.equationMultiple) {
+      line(230);
+      text(labels.totalPower, 52, 255, 423, 16, COLOR.muted);
+      text(live.totalPower, 50, 309, 429, 51, COLOR.ink, 740);
+      window.MarsReportEquation.draw(ctx,live.equationMultiple,language,font,52,338,425);
+      ctx.strokeStyle=COLOR.line;ctx.lineWidth=1;
+      ctx.beginPath();ctx.moveTo(495,247);ctx.lineTo(495,347);ctx.stroke();
+      metric(labels.top100, live.top100Share, 520, 255, 208, 24);
+      metric(labels.top100Holders, live.top100HolderShare, 520, 319, 208, 24);
+    } else {
+      // Longer translated labels get their own line above the large value.
+      text(labels.totalPower, 52, zh ? 282 : 245, zh ? 91 : 520, 16, COLOR.muted);
+      text(live.totalPower, zh ? 151 : 52, 283, zh ? 577 : 676, zh ? 56 : 43, COLOR.ink, 740);
+      line(302);
+      metric(labels.top100, live.top100Share, 52, 324, 323);
+      metric(labels.top100Holders, live.top100HolderShare, 393, 324, 335);
+    }
     line(364);
     const constrained = ['price', 'highestPrice', 'triggerPrice', 'addresses'];
     const marketLabels = [labels.price, labels.high, labels.trigger, labels.addresses];

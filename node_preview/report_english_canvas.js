@@ -78,7 +78,8 @@
     text(L.clock,948,top+68,17,C.muted,400,480,'right');
     line(top+94);
     text(L.totalPower,76,top+133,22,C.muted,400,560);
-    text(l.totalPower,73,top+214,70,C.ink,600,565);
+    text(l.totalPower,73,top+(l.equationMultiple?198:214),70,C.ink,600,565);
+    if(l.equationMultiple)window.MarsReportEquation.draw(ctx,l.equationMultiple,language,FONT,76,top+240,565,1.26);
     text(L.top100,948,top+133,20,C.muted,400,290,'right');
     text(l.top100Share,948,top+172,33,C.ink,500,270,'right');
     text(L.top100Holders,948,top+207,20,C.muted,400,290,'right');

@@ -71,7 +71,8 @@
     text(`UTC ${l.snapshotUtcText}`,948,253,17,C.muted,400,'right',650);
     line(76,274,948,274);
     text('全网总算力',76,311,23,C.muted,400);
-    text(l.totalPower,73,381,63,C.ink,600,'left',580);
+    text(l.totalPower,73,l.equationMultiple?372:381,63,C.ink,600,'left',580);
+    if(l.equationMultiple)window.MarsReportEquation.draw(ctx,l.equationMultiple,'zh',FONT,76,412,565,1.28);
     text('前100名算力占比',948,306,20,C.muted,400,'right',290);
     text(l.top100Share,948,345,33,C.ink,500,'right',270);
     text('前100名持币占比',948,379,20,C.muted,400,'right',290);

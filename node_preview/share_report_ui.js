@@ -23,6 +23,7 @@
   let reportLanguage = 'zh';
   let reportVersion = 'A';
   let activeBundle = null;
+  let equationTimer = null;
 
   const COPY = {
     zh: {
@@ -262,6 +263,7 @@
   };
   const close = () => {
     if (!modal || modal.hidden) return;
+    clearEquationTimer();
     operation += 1;
     busy = false;
     activeBundle = null;
@@ -305,6 +307,19 @@
       ? `marschain-report-${date.replace(/\./g, '-')}${suffix}.png` : `marschain-report${suffix}.png`;
   };
 
+  function clearEquationTimer() {
+    if (equationTimer !== null) window.clearTimeout(equationTimer);
+    equationTimer = null;
+  }
+  function refreshExpiredEquation() {
+    const report = visibleReport();
+    if (modal?.hidden || busy || sharing || !report?.data.live.equationMultiple
+      || !report.seasonTarget || now() < report.seasonTarget) return;
+    // The previous complete snapshot remains the fallback if the feed is offline.
+    showImage(false);
+    exportable = false;
+    void generate();
+  }
   const generate = async (options = {}) => {
     if (busy || sharing || !modal || modal.hidden) return false;
     const token = ++operation;
@@ -353,6 +368,10 @@
         if (base.width !== width || base.height !== height) {
           throw new Error('Report image size is unavailable');
         }
+        if (selected.data.live.equationMultiple) {
+          // Use the existing encoding, download and share expiry checks.
+          base.dataset.posterSeason = String(selected.bundle.equationEnd ?? window.MarsReportEquation.cutoff);
+        }
         const season = selected.bundle.season;
         if (typeof window.MarsSeasonReport?.draw !== 'function'
           || season?.snapshot !== stamp(selected.bundle.live.meta.generated_at)) return base;
@@ -391,6 +410,11 @@
       canvas = staged;
       rendered = { ...chosen, language, version, blob, seasonTarget: stamp(staged.dataset.posterSeason),
         filename: filename(chosen.data, language, chosen.bundle, version) };
+      clearEquationTimer();
+      if (rendered.data.live.equationMultiple && rendered.seasonTarget !== null) {
+        const delay = Math.max(0, rendered.seasonTarget * 1000 - Date.now());
+        equationTimer = window.setTimeout(refreshExpiredEquation, delay);
+      }
       exportable = true;
       syncMeta();
       showImage(true);
@@ -523,6 +547,7 @@
       // Reopening during native sharing resets the report to Chinese. Prepare
       // that image after the share finishes without opening another share.
       if (!modal.hidden && !visibleReport()) void generate();
+      else refreshExpiredEquation();
     }
   };
 
@@ -597,7 +622,7 @@
     reportLanguage = 'zh';
     reportVersion = 'A';
     syncLanguage();
-    if (!visibleReport()) {
+    if (!visibleReport() || (rendered.seasonTarget && now() >= rendered.seasonTarget)) {
       exportable = false;
       showImage(false);
       setStatus(copy().generating);
@@ -615,10 +640,15 @@
     event.preventDefault();
     open(target);
   });
-  // Keep the live picture fixed between daily closes. Advance the verified
-  // daily window independently, even when the live snapshot is retained.
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshExpiredEquation();
+  });
+  // Only during the event, replace the whole image on new verified snapshots.
+  // Never mix an updated multiplier with the power from a different block.
   window.addEventListener('mars-share-report-data', () => {
     if (!modal || modal.hidden || busy || sharing) return;
+    refreshExpiredEquation();
+    if (busy) return;
     if (!exportable) {
       void generate();
       return;
@@ -627,7 +657,11 @@
       const next = candidate(readBundle());
       const dailyEnd = value => stamp(value?.daily?.meta?.statistics_window_end_timestamp);
       const currentEnd = dailyEnd(rendered.bundle), nextEnd = dailyEnd(next.bundle);
-      if (nextEnd > currentEnd || (nextEnd === currentEnd && rendered.data.live.retained
+      const newEventSnapshot = nextEnd === currentEnd && next.bundle.state === 'ready'
+        && (next.data.live.equationMultiple || rendered.data.live.equationMultiple)
+        && stamp(next.bundle.retrieved_at) > stamp(rendered.bundle.retrieved_at)
+        && stamp(next.bundle.live.meta.node_preview.source_block) > stamp(rendered.bundle.live.meta.node_preview.source_block);
+      if (newEventSnapshot || nextEnd > currentEnd || (nextEnd === currentEnd && rendered.data.live.retained
         && (next.bundle.state === 'ready' || stamp(next.bundle.retrieved_at) > stamp(rendered.bundle.retrieved_at)))
         || (nextEnd === currentEnd && rendered.data.live.officialRetained && !next.data.live.officialRetained
           && next.bundle.state === 'ready')) {
