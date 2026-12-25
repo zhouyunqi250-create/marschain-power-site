@@ -332,7 +332,24 @@
   return build;
   };
   const models = Object.fromEntries(['zh', 'en', 'ja', 'ko'].map(language => [language, createModel(language)]));
-  window.MarsReportData = Object.freeze({
-    build: (bundle, options = {}) => models[options.language] ? models[options.language](bundle) : models.zh(bundle),
-  });
+  const pairs = { 'en-ja':'ja', 'en-ko':'ko', 'zh-en':'zh' };
+  function build(bundle, options = {}) {
+    const language = options.language;
+    if (!Object.hasOwn(pairs,language)) return (Object.hasOwn(models,language) ? models[language] : models.zh)(bundle);
+    // One numeric representation, one evidence envelope. Carry the original
+    // local periods for translated status text and the dual-clock version.
+    const english = models.en(bundle);
+    const local = models[pairs[language]](bundle);
+    const chinese = language === 'zh-en';
+    const primary = chinese ? local : english;
+    return {...english,language,timeZone:primary.timeZone,secondary:chinese ? english : local,
+      live:{...english.live,snapshotTimeText:primary.live.snapshotTimeText,
+        timeText:primary.live.timeText,holderTimeText:primary.live.holderTimeText,
+        officialTimeText:primary.live.officialTimeText,officialRetainedTimes:primary.live.officialRetainedTimes,
+        intraday:{...english.live.intraday,rangeText:primary.live.intraday.rangeText}},
+      daily:{...english.daily,rangeText:primary.daily.rangeText,dateLabel:primary.daily.dateLabel,
+        periods:english.daily.periods.map((period,index)=>({...period,
+          rangeText:primary.daily.periods[index].rangeText, localState:local.daily.periods[index].state}))}};
+  }
+  window.MarsReportData = Object.freeze({ build });
 })();

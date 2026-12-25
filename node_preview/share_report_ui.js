@@ -23,7 +23,8 @@
   let reportLanguage = 'zh';
   let reportVersion = 'A';
   let activeBundle = null;
-  let equationTimer = null;
+  let freshnessTimer = null;
+  let pendingUpdate = false;
 
   const COPY = {
     zh: {
@@ -100,8 +101,12 @@
     zh: ['快报版本', '版本 A', '版本 B'], en: ['Report version', 'Version A', 'Version B'],
     ja: ['速報の版', 'バージョン A', 'バージョン B'], ko: ['리포트 버전', '버전 A', '버전 B'],
   };
+  // Keep the full pair key on the image, renderer and file. The first
+  // language controls the dialog copy and the primary snapshot clock.
+  const PAIRS = { 'en-ja': 'en', 'en-ko': 'en', 'zh-en': 'zh' };
   const selectedLanguage = () => reportLanguage || 'zh';
-  const copy = () => COPY[selectedLanguage()];
+  const uiLanguage = (language = selectedLanguage()) => PAIRS[language] || language;
+  const copy = () => COPY[uiLanguage()];
   const visibleReport = () => rendered?.language === selectedLanguage() && rendered.version === reportVersion ? rendered : null;
   const now = () => Math.floor(Date.now() / 1000);
   const stamp = (value) => {
@@ -150,7 +155,7 @@
       if (retainedAt === null || retainedAt < assembled || retainedAt > current + 60) throw notReady();
       return bundle;
     }
-    if (forceRetained || current - sourceTime > 300 || (!separate && dailyEnd !== Math.floor(current / DAY) * DAY)) {
+    if (forceRetained || current - sourceTime > 300 || assembled < Math.floor(current / DAY) * DAY) {
       // This shallow envelope preserves every original value, evidence object
       // and source clock. Only the retained label and this read time are added.
       return { ...bundle, state: 'retained', retained_at: Math.max(current, assembled) };
@@ -171,13 +176,22 @@
     }
     return data;
   };
+  const assertReportFields = (data, language, version) => {
+    const fields = version === 'A' ? LIVE_FIELDS : CLASSIC_FIELDS;
+    assertLiveFields(data, fields);
+    if (Object.hasOwn(PAIRS, language)) {
+      assertLiveFields(data.secondary, fields);
+      if (data.language !== language || data.live.snapshotUtcText !== data.secondary.live.snapshotUtcText
+        || data.live.retained !== data.secondary.live.retained) throw notReady();
+    }
+    return data;
+  };
   const candidate = (bundle, forceRetained = false, language = selectedLanguage(), version = reportVersion) => {
     const input = normalizeBundle(bundle, forceRetained);
     // A ready response needs the same complete live frame as a retained one.
     // Otherwise a malformed ready envelope could export a half-filled Chinese
     // picture while the foreign-language renderer correctly refuses it.
-    const data = assertLiveFields(window.MarsReportData.build(input, { language }),
-      version === 'A' ? LIVE_FIELDS : CLASSIC_FIELDS);
+    const data = assertReportFields(window.MarsReportData.build(input, { language }), language, version);
     if (input.state === 'retained' && data.live.retained !== true) {
       throw new Error('Retained report labelling is unavailable');
     }
@@ -226,16 +240,17 @@
     const dailyText = value?.daily.rangeText;
     modal.querySelector('[data-poster-scope]').textContent = value?.live.retained ? c.retainedScope
       : value?.live.officialRetained ? c.mixedScope : c.scope;
+    const utc = report?.language === 'zh-en' ? `\n${value.secondary.live.snapshotTimeText} (UTC)` : '';
     modal.querySelector('[data-poster-snapshot]').textContent = value
-      ? value.live.snapshotTimeText + c.timezone : c.awaiting;
+      ? value.live.snapshotTimeText + c.timezone + utc : c.awaiting;
     modal.querySelector('[data-poster-daily]').textContent = value && dailyText
       ? dailyText + c.timezone : c.awaiting;
   };
   const syncLanguage = () => {
     if (!modal) return;
     const c = copy();
-    panel.setAttribute('lang', selectedLanguage());
-    modal.querySelector('.poster-copy').style.fontFamily = window.MarsReportLocales[selectedLanguage()]?.font || '';
+    panel.setAttribute('lang', uiLanguage());
+    modal.querySelector('.poster-copy').style.fontFamily = window.MarsReportLocales[uiLanguage()]?.font || '';
     for (const [selector, text] of [
       ['[data-poster-title]', c.title], ['[data-poster-scope]', c.scope],
       ['[data-poster-snapshot-label]', c.snapshot], ['[data-poster-daily-label]', c.daily],
@@ -243,7 +258,7 @@
       ['[data-poster-refresh]', c.refresh],
     ]) modal.querySelector(selector).textContent = text;
     modal.querySelector('[data-poster-language-group]').setAttribute('aria-label', c.language);
-    const [versionGroup, labelA, labelB] = VERSION_COPY[selectedLanguage()];
+    const [versionGroup, labelA, labelB] = VERSION_COPY[uiLanguage()];
     modal.querySelector('[data-poster-version-group]').setAttribute('aria-label', versionGroup);
     modal.querySelectorAll('[data-poster-version]').forEach((button) => {
       button.textContent = button.dataset.posterVersion === 'A' ? labelA : labelB;
@@ -263,7 +278,8 @@
   };
   const close = () => {
     if (!modal || modal.hidden) return;
-    clearEquationTimer();
+    clearFreshnessTimer();
+    pendingUpdate = false;
     operation += 1;
     busy = false;
     activeBundle = null;
@@ -307,28 +323,50 @@
       ? `marschain-report-${date.replace(/\./g, '-')}${suffix}.png` : `marschain-report${suffix}.png`;
   };
 
-  function clearEquationTimer() {
-    if (equationTimer !== null) window.clearTimeout(equationTimer);
-    equationTimer = null;
+  function clearFreshnessTimer() {
+    if (freshnessTimer !== null) window.clearTimeout(freshnessTimer);
+    freshnessTimer = null;
   }
-  function refreshExpiredEquation() {
+  // An idle open poster must not stay live after its source expires.
+  // Also wake at the daily boundary, even without a successful network poll.
+  function scheduleFreshnessCheck(report) {
+    clearFreshnessTimer();
+    const source = report.bundle.live.meta.node_preview;
+    const assembled = stamp(report.bundle.assembled_at ?? report.bundle.retrieved_at);
+    const staleAt = report.data.live.retained ? Infinity : Math.min(
+      stamp(source.source_block_timestamp) + 301, (Math.floor(assembled / DAY) + 1) * DAY);
+    const expires = report.data.live.equationMultiple ? report.seasonTarget : null;
+    const target = Math.min(staleAt, expires ?? Infinity);
+    if (Number.isFinite(target)) {
+      freshnessTimer = window.setTimeout(refreshExpiredReport, Math.max(0, target * 1000 - Date.now()));
+    }
+  }
+  function refreshExpiredReport() {
     const report = visibleReport();
-    if (modal?.hidden || busy || sharing || !report?.data.live.equationMultiple
-      || !report.seasonTarget || now() < report.seasonTarget) return;
-    // The previous complete snapshot remains the fallback if the feed is offline.
-    showImage(false);
+    if (!report || modal?.hidden) return;
+    if (busy || sharing) { pendingUpdate = true; return; }
+    const expired = report.data.live.equationMultiple && report.seasonTarget && now() >= report.seasonTarget;
+    const source = report.bundle.live.meta.node_preview;
+    const assembled = stamp(report.bundle.assembled_at ?? report.bundle.retrieved_at);
+    const stale = !report.data.live.retained && (now() - stamp(source.source_block_timestamp) > 300
+      || assembled < Math.floor(now() / DAY) * DAY);
+    if (!expired && !stale) return;
+    if (expired) showImage(false);
     exportable = false;
-    void generate();
+    void generate({ bundle:report.bundle, forceRetained:stale });
   }
   const generate = async (options = {}) => {
     if (busy || sharing || !modal || modal.hidden) return false;
     const token = ++operation;
     const language = selectedLanguage();
     const version = reportVersion;
-    const c = COPY[language];
-    const renderer = version === 'A' ? window.MarsBriefCompactRenderers?.[language] : window.MarsReportRenderers?.[language];
-    const width = version === 'A' ? renderer?.width : 1024;
-    const height = version === 'A' ? renderer?.height : CLASSIC_HEIGHTS[language];
+    const c = copy();
+    const pair = Object.hasOwn(PAIRS, language);
+    const renderer = pair ? window.MarsPairRenderers?.[version]?.[language]
+      : version === 'A' ? window.MarsBriefCompactRenderers?.[language] : window.MarsReportRenderers?.[language];
+    const classic = !pair && version === 'B';
+    const width = classic ? 1024 : renderer?.width;
+    const height = classic ? CLASSIC_HEIGHTS[language] : renderer?.height;
     busy = true;
     exportable = false;
     syncControls();
@@ -410,11 +448,7 @@
       canvas = staged;
       rendered = { ...chosen, language, version, blob, seasonTarget: stamp(staged.dataset.posterSeason),
         filename: filename(chosen.data, language, chosen.bundle, version) };
-      clearEquationTimer();
-      if (rendered.data.live.equationMultiple && rendered.seasonTarget !== null) {
-        const delay = Math.max(0, rendered.seasonTarget * 1000 - Date.now());
-        equationTimer = window.setTimeout(refreshExpiredEquation, delay);
-      }
+      scheduleFreshnessCheck(rendered);
       exportable = true;
       syncMeta();
       showImage(true);
@@ -438,6 +472,7 @@
         busy = false;
         activeBundle = null;
         syncControls();
+        processPendingUpdate();
       }
     }
   };
@@ -446,7 +481,7 @@
     if (sharing || (language === selectedLanguage() && version === reportVersion)) return false;
     // Both choices reuse the same verified snapshot, including its
     // original data clocks. It must not silently adopt a newer live response.
-    const original = rendered?.bundle || activeBundle;
+    const original = activeBundle || rendered?.bundle;
     operation += 1;
     busy = false;
     activeBundle = null;
@@ -458,14 +493,14 @@
     syncControls();
     return generate(original ? { bundle: original } : {});
   };
-  const changeLanguage = (language) => ['zh', 'en', 'ja', 'ko'].includes(language)
+  const changeLanguage = (language) => (Object.hasOwn(COPY, language) || Object.hasOwn(PAIRS, language))
     && changeSelection(language, reportVersion);
   const changeVersion = (version) => ['A', 'B'].includes(version) && changeSelection(selectedLanguage(), version);
 
   const readyForExport = () => {
     if (busy || sharing || !exportable || !visibleReport()) return false;
     try {
-      assertLiveFields(rendered.data, rendered.version === 'A' ? LIVE_FIELDS : CLASSIC_FIELDS);
+      assertReportFields(rendered.data, rendered.language, rendered.version);
       const checked = candidate(rendered.bundle, false, rendered.language, rendered.version);
       if (checked.bundle.state === 'retained' && rendered.data.live.retained !== true) return 'retain';
       return rendered.seasonTarget !== null && now() >= rendered.seasonTarget ? 'refresh' : true;
@@ -535,7 +570,7 @@
     try {
       // The Blob is prepared during generation, so this call keeps the click's
       // user activation rather than awaiting image work before system sharing.
-      await navigator.share({ files: [file], title: rendered.language === 'zh' ? 'MarsChain 火星快报' : COPY[rendered.language].title });
+      await navigator.share({ files: [file], title: uiLanguage() === 'zh' ? 'MarsChain 火星快报' : copy().title });
       if (token === operation && !modal.hidden) imageStatus(copy().shared);
     } catch (error) {
       if (token !== operation || modal.hidden) return;
@@ -546,8 +581,13 @@
       syncControls();
       // Reopening during native sharing resets the report to Chinese. Prepare
       // that image after the share finishes without opening another share.
-      if (!modal.hidden && !visibleReport()) void generate();
-      else refreshExpiredEquation();
+      if (!modal.hidden && (token !== operation || !visibleReport())) {
+        pendingUpdate = false;
+        void generate();
+      } else {
+        processPendingUpdate();
+        if (!busy) refreshExpiredReport();
+      }
     }
   };
 
@@ -558,12 +598,55 @@
     modal.hidden = true;
     modal.innerHTML = `
       <style>
+        .poster-modal [data-poster-language-group], .poster-modal [data-poster-version-group] {
+          display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 6px;
+          min-width: 0; container-type: inline-size;
+        }
+        .poster-modal [data-poster-language], .poster-modal [data-poster-version] {
+          grid-column: span 3; min-width: 0; padding: 6px 2px; min-height: 34px;
+          font: inherit; font-size: 13px; line-height: 1.3; cursor: pointer;
+          color: inherit; border: 1px solid #507074; border-radius: 7px; background: transparent;
+        }
+        .poster-modal [data-poster-language*="-"] { grid-column: span 4; }
+        .poster-modal [data-poster-version] { grid-column: span 6; }
+        .poster-modal .poster-short { display: none; }
+        .poster-modal [data-poster-snapshot] { white-space: pre-line; }
+        @container (max-width: 360px) {
+          .poster-modal [data-poster-language] { font-size: 12px; }
+        }
+        @container (max-width: 320px) {
+          .poster-modal .poster-short { display: inline; }
+          .poster-modal .poster-long { display: none; }
+        }
+        @media (min-width: 721px) and (max-width: 940px) {
+          .poster-modal .poster-panel { grid-template-columns: minmax(0, 42%) minmax(0, 1fr); }
+          .poster-modal .poster-meta li { font-size: 13px; }
+        }
+        @media (min-width: 721px) and (max-height: 760px) {
+          .poster-modal .poster-preview { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+          .poster-modal .poster-preview canvas {
+            width: auto; max-width: min(100%, 360px); max-height: max(360px, calc(100dvh - 88px));
+          }
+        }
         @media (max-width: 720px) {
+          .poster-modal .poster-panel {
+            max-height: calc(100dvh - 24px); grid-template-columns: minmax(0, 1fr); gap: 9px; padding: 12px;
+          }
           .poster-modal .poster-copy { display: contents; }
           .poster-modal .poster-head { grid-row: 1; }
-          .poster-modal [data-poster-language-group] { grid-row: 2; margin: 0 !important; }
-          .poster-modal [data-poster-version-group] { grid-row: 3; margin: 0 !important; }
-          .poster-modal .poster-preview { grid-row: 4; }
+          .poster-modal .poster-head h3 { font-size: 22px; margin-top: 3px; }
+          .poster-modal [data-poster-language-group] { grid-row: 2; }
+          .poster-modal [data-poster-version-group] { grid-row: 3; }
+          .poster-modal .poster-preview { grid-row: 4; padding: 6px; grid-template-columns: minmax(0, 1fr); }
+          .poster-modal .poster-preview canvas {
+            width: auto; max-width: 100%; max-height: clamp(220px, calc(100dvh - 298px), 540px);
+          }
+          .poster-modal .poster-actions { grid-row: 5; gap: 6px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          .poster-modal .poster-actions button { padding: 0 4px; font-size: 12px; }
+          .poster-modal [data-poster-refresh] { grid-column: 1 / -1; min-height: 36px; }
+          .poster-modal [data-poster-status] { grid-row: 6; }
+          .poster-modal .poster-meta li { gap: 8px; }
+          .poster-modal .poster-meta b { overflow-wrap: anywhere; }
         }
       </style>
       <section class="poster-panel" role="dialog" aria-modal="true" aria-labelledby="marsReportTitle" aria-describedby="marsReportScope" tabindex="-1">
@@ -576,15 +659,24 @@
             <div><span>MARSCHAIN</span><h3 id="marsReportTitle" data-poster-title></h3></div>
             <button class="poster-close" type="button" data-poster-close>×</button>
           </div>
-          <div data-poster-language-group role="group" style="display:flex;gap:6px;flex-wrap:wrap;margin:12px 0">
-            <button type="button" data-poster-language="zh" aria-pressed="false" style="font:inherit;font-size:13px;line-height:1.3;padding:6px 12px;border:1px solid #507074;border-radius:7px;background:transparent;color:inherit;cursor:pointer">中文</button>
-            <button type="button" data-poster-language="en" aria-pressed="false" style="font:inherit;font-size:13px;line-height:1.3;padding:6px 12px;border:1px solid #507074;border-radius:7px;background:transparent;color:inherit;cursor:pointer">English</button>
-            <button type="button" data-poster-language="ja" aria-pressed="false" style="font:inherit;font-size:13px;line-height:1.3;padding:6px 12px;border:1px solid #507074;border-radius:7px;background:transparent;color:inherit;cursor:pointer">日本語</button>
-            <button type="button" data-poster-language="ko" aria-pressed="false" style="font:inherit;font-size:13px;line-height:1.3;padding:6px 12px;border:1px solid #507074;border-radius:7px;background:transparent;color:inherit;cursor:pointer">한국어</button>
+          <div data-poster-language-group role="group">
+            <button type="button" data-poster-language="zh" aria-pressed="false" lang="zh">中文</button>
+            <button type="button" data-poster-language="en" aria-pressed="false" lang="en">English</button>
+            <button type="button" data-poster-language="ja" aria-pressed="false" lang="ja">日本語</button>
+            <button type="button" data-poster-language="ko" aria-pressed="false" lang="ko">한국어</button>
+            <button type="button" data-poster-language="en-ja" aria-pressed="false" aria-label="English + 日本語">
+              <span class="poster-long">English</span><span class="poster-short">EN</span> + <span lang="ja">日本語</span>
+            </button>
+            <button type="button" data-poster-language="en-ko" aria-pressed="false" aria-label="English + 한국어">
+              <span class="poster-long">English</span><span class="poster-short">EN</span> + <span lang="ko">한국어</span>
+            </button>
+            <button type="button" data-poster-language="zh-en" aria-pressed="false" aria-label="中文 + English">
+              <span lang="zh">中文</span> + <span class="poster-long">English</span><span class="poster-short">EN</span>
+            </button>
           </div>
-          <div data-poster-version-group role="group" style="display:flex;gap:6px;flex-wrap:wrap;margin:12px 0">
-            <button type="button" data-poster-version="A" aria-pressed="false" style="font:inherit;font-size:13px;line-height:1.3;padding:6px 12px;border:1px solid #507074;border-radius:7px;background:transparent;color:inherit;cursor:pointer"></button>
-            <button type="button" data-poster-version="B" aria-pressed="false" style="font:inherit;font-size:13px;line-height:1.3;padding:6px 12px;border:1px solid #507074;border-radius:7px;background:transparent;color:inherit;cursor:pointer"></button>
+          <div data-poster-version-group role="group">
+            <button type="button" data-poster-version="A" aria-pressed="false"></button>
+            <button type="button" data-poster-version="B" aria-pressed="false"></button>
           </div>
           <p id="marsReportScope" data-poster-scope></p>
           <ul class="poster-meta">
@@ -641,33 +733,51 @@
     open(target);
   });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) refreshExpiredEquation();
+    if (!document.hidden) refreshExpiredReport();
   });
-  // Only during the event, replace the whole image on new verified snapshots.
-  // Never mix an updated multiplier with the power from a different block.
-  window.addEventListener('mars-share-report-data', () => {
-    if (!modal || modal.hidden || busy || sharing) return;
-    refreshExpiredEquation();
-    if (busy) return;
-    if (!exportable) {
+  // A data event can arrive during encoding or an OS share dialog. Consume
+  // the latest verified bundle once the selected poster is safe to replace.
+  function processPendingUpdate() {
+    if (!pendingUpdate || !modal || modal.hidden || busy || sharing) return;
+    pendingUpdate = false;
+    if (!exportable || !visibleReport()) {
       void generate();
       return;
     }
     try {
       const next = candidate(readBundle());
-      const dailyEnd = value => stamp(value?.daily?.meta?.statistics_window_end_timestamp);
-      const currentEnd = dailyEnd(rendered.bundle), nextEnd = dailyEnd(next.bundle);
-      const newEventSnapshot = nextEnd === currentEnd && next.bundle.state === 'ready'
-        && (next.data.live.equationMultiple || rendered.data.live.equationMultiple)
-        && stamp(next.bundle.retrieved_at) > stamp(rendered.bundle.retrieved_at)
-        && stamp(next.bundle.live.meta.node_preview.source_block) > stamp(rendered.bundle.live.meta.node_preview.source_block);
-      if (newEventSnapshot || nextEnd > currentEnd || (nextEnd === currentEnd && rendered.data.live.retained
-        && (next.bundle.state === 'ready' || stamp(next.bundle.retrieved_at) > stamp(rendered.bundle.retrieved_at)))
-        || (nextEnd === currentEnd && rendered.data.live.officialRetained && !next.data.live.officialRetained
-          && next.bundle.state === 'ready')) {
-        void generate();
+      const prev = rendered.bundle, incoming = next.bundle;
+      const close = value => stamp(value.daily.meta.statistics_window_end_timestamp);
+      const block = value => stamp(value.live.meta.node_preview.source_block);
+      const receipt = value => stamp(value.retained_at ?? value.assembled_at ?? value.retrieved_at);
+      const newerBlock = block(incoming) > block(prev);
+      const updated = stamp(incoming.retrieved_at) > stamp(prev.retrieved_at);
+      const sameDay = close(incoming) === close(prev);
+      const freshEnough = block(incoming) >= block(prev)
+        && stamp(incoming.retrieved_at) >= stamp(prev.retrieved_at)
+        && (newerBlock || updated || receipt(incoming) >= receipt(prev));
+      const retained = incoming.state === 'retained';
+      const changedStatus = retained !== rendered.data.live.retained;
+      const event = next.data.live.equationMultiple || rendered.data.live.equationMultiple;
+      const recovered = rendered.data.live.officialRetained && !next.data.live.officialRetained;
+      if (freshEnough && (close(incoming) > close(prev) || (sameDay &&
+          (changedStatus || (retained && updated) || (!retained && (recovered || (event && newerBlock && updated))))))) {
+        void generate({ bundle: incoming });
+        return;
       }
-    } catch (_) { /* A broken update cannot displace the retained complete image. */ }
+      // A delayed retained response may have an earlier source block. Keep
+      // the known newer values and relabel only when the receipt is newer.
+      if (sameDay && retained && !rendered.data.live.retained && !freshEnough && receipt(incoming) > receipt(prev)) {
+        void generate({bundle:prev,forceRetained:true});
+        return;
+      }
+    } catch (_) { /* A broken update cannot displace the last complete image. */ }
+    refreshExpiredReport();
+  }
+  window.addEventListener('mars-share-report-data', () => {
+    if (!modal || modal.hidden) return;
+    pendingUpdate = true;
+    processPendingUpdate();
   });
   document.addEventListener('keydown', (event) => {
     if (!modal || modal.hidden) return;

@@ -138,7 +138,8 @@
       [labels.dailyPower, daily.newPower], [labels.dailyBurn, daily.burned], [labels.active, daily.activeAddresses],
       [labels.newAddresses, daily.newAddresses], [labels.transactions, daily.transactions], [labels.volume, daily.volume],
     ].forEach(([label, value], index) => {
-      metric(label, value, 52 + index % 3 * 228, 506 + Math.floor(index / 3) * 55, 215, 25);
+      const caption = zh && (live.retained || daily.retained) ? label.replace(/^昨日/, '') : label;
+      metric(caption, value, 52 + index % 3 * 228, 506 + Math.floor(index / 3) * 55, 215, 25);
     });
 
     panel(616, 195, COLOR.period);

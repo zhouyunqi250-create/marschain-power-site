@@ -13,6 +13,8 @@ const SECOND = CLOCK / 1000;
 const PENDING = '快报数据更新中，补齐后将自动生成。';
 const REQUIRED = ['price', 'highestPrice', 'triggerPrice', 'addresses'];
 const DETAILED_ONLY = ['circulation', 'perCoin', 'oneYiOutput', 'burned'];
+const SINGLES = ['zh', 'en', 'ja', 'ko'];
+const PAIRS = ['en-ja', 'en-ko', 'zh-en'];
 const model = (live = {}) => ({
   live: {
     price: '0.01035', highestPrice: '0.02254', triggerPrice: '0.01127',
@@ -36,6 +38,13 @@ const bundle = (data, options = {}) => ({
     ?? Math.floor((options.retrieved ?? SECOND) / 86400) * 86400 } },
   model: data,
 });
+const pairModel = (value, language) => {
+  if (!PAIRS.includes(language)) return value;
+  const utc = structuredClone(value);
+  utc.live.snapshotTimeText = utc.live.snapshotUtcText;
+  utc.daily.rangeText = '2026-10-28 00:00 to 2026-10-29 00:00';
+  return { ...(language === 'zh-en' ? value : utc), language, secondary: structuredClone(utc) };
+};
 const element = () => {
   const classes = new Set();
   const attributes = {};
@@ -61,7 +70,8 @@ const harness = (data, options = {}) => {
   const nodes = Object.fromEntries(['download', 'share', 'refresh', 'status', 'snapshot', 'daily', 'scope',
     'title', 'snapshot-label', 'daily-label', 'close', 'language-group', 'version-group']
     .map(key => [key, element()]));
-  const languages = ['zh', 'en', 'ja', 'ko'].map(language => ({ ...element(), dataset: { posterLanguage: language } }));
+  const languages = [...SOURCE.matchAll(/<button [^>]*data-poster-language="([^"]+)"/g)]
+    .map(([, language]) => ({ ...element(), dataset: { posterLanguage: language } }));
   const versions = ['A', 'B'].map(version => ({ ...element(), dataset: { posterVersion: version } }));
   let displayed = null;
   const canvas = () => ({
@@ -109,8 +119,9 @@ const harness = (data, options = {}) => {
     MarsShareReportPayload: bundle(data),
     MarsReportData: { build(value, { language } = {}) {
       calls.build.push({ bundle: value, language });
-      const data = structuredClone(options.build ? options.build(value.model, language) : value.model);
+      const data = structuredClone((options.build || pairModel)(value.model, language));
       data.live.retained = value.state === 'retained';
+      if (data.secondary) data.secondary.live.retained = data.live.retained;
       return data;
     } },
     addEventListener(name, handler) { events.set(name, handler); },
@@ -121,9 +132,11 @@ const harness = (data, options = {}) => {
     clearTimeout(id) { options.cancel?.(id); },
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'report_locales.js'), 'utf8'), { window });
-  const renderers = (version) => Object.fromEntries(['zh', 'en', 'ja', 'ko'].map(language => {
-    const width = version === 'A' ? 1560 : 1024;
-    const height = version === 'A' ? 1860 : language === 'zh' ? 1750 : 1816;
+  const renderers = (version, languages = SINGLES) => Object.fromEntries(languages.map(language => {
+    // Deliberately distinct from the single-language canvas dimensions.
+    const pair = PAIRS.includes(language);
+    const width = pair ? 1480 : version === 'A' ? 1560 : 1024;
+    const height = pair ? (version === 'A' ? 2120 : 2710) : version === 'A' ? 1860 : language === 'zh' ? 1750 : 1816;
     return [language, {
       width, height,
       prepare() {
@@ -145,6 +158,7 @@ const harness = (data, options = {}) => {
   if (options.season) window.MarsSeasonReport = { draw: options.season };
   window.MarsBriefCompactRenderers = renderers('A');
   window.MarsReportRenderers = renderers('B');
+  window.MarsPairRenderers = { A: renderers('A', PAIRS), B: renderers('B', PAIRS) };
   // Expose only this module's private state in memory. The published source is
   // unmodified and gains no diagnostic globals or bypasses from this harness.
   const hooks = `
@@ -165,7 +179,7 @@ const harness = (data, options = {}) => {
   const api = window.reportHarness;
   api.attach({ modal, panel, canvas: displayed, placeholder });
   return {
-    api, calls, nodes, modal, placeholder, languages, versions, document,
+    api, calls, nodes, modal, panel, placeholder, languages, versions, document,
     displayed: () => displayed,
     update(next, options) {
       window.MarsShareReportPayload = bundle(next, options);
@@ -522,6 +536,100 @@ test('switching report version preserves evidence and exports the selected image
   assert.equal(h.api.state().rendered.version, 'A');
   assert.equal(h.api.state().rendered.data.live.price, '9.99999');
   assert.deepEqual(h.calls.renderVersions, ['A', 'B', 'B', 'A']);
+});
+
+test('all three bilingual selections keep one source and export both versions with their own clocks and names', async () => {
+  for (const language of PAIRS) {
+    const snow = [];
+    const h = harness(model(), { snow: (canvas, key, version) => snow.push([canvas, key, version]) });
+    assert.deepEqual(h.languages.map(b => b.dataset.posterLanguage), [...SINGLES, ...PAIRS]);
+    await h.api.generate();
+    const original = h.api.state().rendered.bundle;
+    h.setBundle(model({ price: '9.99999' }));
+    const zh = language === 'zh-en';
+    assert.equal(await h.api.changeLanguage(language), true);
+    for (const version of ['A', 'B']) {
+      if (version === 'B') assert.equal(await h.api.changeVersion('B'), true);
+      const { rendered } = h.api.state();
+      assert.equal(rendered.bundle, original);
+      assert.equal(rendered.language, language);
+      assert.equal(rendered.version, version);
+      assert.equal(rendered.data.live.price, '0.01035');
+      assert.equal(h.calls.build.at(-1).language, language);
+      assert.equal(h.calls.prepareLanguages.at(-1), language);
+      assert.equal(h.calls.renderLanguages.at(-1), language);
+      assert.equal(h.calls.renderVersions.at(-1), version);
+      assert.deepEqual([h.displayed().width, h.displayed().height], [1480, version === 'A' ? 2120 : 2710]);
+      assert.deepEqual(snow.at(-1), [h.displayed(), language, version]);
+      assert.equal(h.panel.attributes.lang, zh ? 'zh' : 'en');
+      assert.equal(h.nodes.download.textContent, zh ? '下载图片' : 'Download Image');
+      assert.match(h.nodes.scope.textContent, zh ? /北京时间 08:00/ : /00:00 UTC/);
+      assert.equal(h.nodes.snapshot.textContent, (zh ? '2026-10-30 00:42（北京时间）\n' : '') + '2026-10-29 16:42 (UTC)');
+      assert.equal(h.nodes.daily.textContent, zh ? '2026-10-28 08:00 至 2026-10-29 08:00（北京时间）'
+        : '2026-10-28 00:00 to 2026-10-29 00:00 (UTC)');
+      for (const button of h.languages) {
+        assert.equal(button.attributes['aria-pressed'], String(button.dataset.posterLanguage === language));
+      }
+      const filename = `marschain-report-${zh ? '2026-10-30-0042' : '2026-10-29-1642'}-${language}-${version}.png`;
+      assert.equal(await h.api.download(), true);
+      assert.equal(h.calls.downloads.at(-1), filename);
+      await h.api.share();
+      assert.equal(h.calls.shares.at(-1).files[0].name, filename);
+      assert.equal(h.calls.shares.at(-1).title, zh ? 'MarsChain 火星快报' : 'MarsChain Report');
+    }
+    assert.equal(h.api.changeLanguage('zh-ja'), false);
+    h.api.close();
+    h.api.open();
+    await flush();
+    assert.equal(h.api.state().rendered.language, 'zh');
+    assert.equal(h.api.state().rendered.version, 'A');
+    assert.equal(h.api.state().rendered.data.live.price, '9.99999');
+  }
+});
+
+test('incomplete or mismatched secondary evidence never exports the previous or a partial report', async () => {
+  for (const corrupt of [
+    pair => { delete pair.secondary; },
+    pair => { pair.secondary.live.snapshotUtcText = '2026-10-29 16:41'; },
+    pair => { pair.secondary.live.top100Share = '確認中'; },
+  ]) {
+    const h = harness(model(), { build(value, language) {
+      const data = pairModel(value, language);
+      if (language === 'en-ja') corrupt(data);
+      return data;
+    } });
+    await h.api.generate();
+    assert.equal(await h.api.changeLanguage('en-ja'), false);
+    assert.equal(h.displayed().hidden, true);
+    assert.equal(await h.api.download(), false);
+    await h.api.share();
+    assert.equal(h.calls.render.length, 1);
+    assert.equal(h.calls.shares.length, 0);
+  }
+  const h = harness(model());
+  await h.api.changeLanguage('en-ko');
+  h.api.state().rendered.data.secondary.live.price = '확인 중';
+  assert.equal(await h.api.download(), false);
+  assert.equal(h.calls.downloads.length, 0);
+});
+
+test('pair switches cancel stale work and expiration keeps the selected pair in browser fallback', async () => {
+  let complete;
+  const h = harness(model(), {
+    prepare: language => language === 'en-ja' ? new Promise(resolve => { complete = resolve; }) : Promise.resolve(),
+    canShare: false,
+  });
+  const stale = h.api.changeLanguage('en-ja');
+  assert.equal(await h.api.changeLanguage('en-ko'), true);
+  complete();
+  assert.equal(await stale, false);
+  assert.deepEqual(h.calls.renderLanguages, ['en-ko']);
+  h.advance(301);
+  await h.api.share();
+  assert.equal(h.calls.downloads.length, 0);
+  assert.equal(h.api.state().rendered.data.secondary.live.retained, true);
+  await h.api.share();
+  assert.deepEqual(h.calls.downloads, ['marschain-report-2026-10-29-1642-en-ko-A.png']);
 });
 
 test('discarded metrics are optional in A and still required for detailed B', async () => {
@@ -907,17 +1015,183 @@ test('new equation block refreshes power and ratio together and an idle poster e
 });
 
 test('download or share at the equation cutoff cannot reuse the previous PNG', async () => {
-  for (const action of ['download','share']) {
-    const h=harness(model(),{equation:SECOND+1,schedule(){return 1;}});
-    const frame=bundle(model({equationMultiple:'44.81'}));
-    h.setRawBundle(frame);
+  for (const language of ['zh', ...PAIRS]) {
+    for (const action of ['download', 'share']) {
+      const h = harness(model(), { equation: SECOND + 1, schedule() { return 1; } });
+      const frame = bundle(model({ equationMultiple: '44.81' }));
+      h.setRawBundle(frame);
+      if (language === 'zh') await h.api.generate();
+      else await h.api.changeLanguage(language);
+      h.advance(1);
+      frame.model.live.equationMultiple = null;
+      await h.api[action]();
+      assert.equal(h.calls.encoded, 2);
+      assert.equal(h.api.state().rendered.language, language);
+      assert.equal(h.api.state().rendered.seasonTarget, null);
+      assert.equal(h.calls.downloads.length, action === 'download' ? 1 : 0);
+      assert.equal(h.calls.shares.length, 0);
+    }
+  }
+});
+
+test('switching to a pair as the dialog reopens uses the newly verified snapshot', async () => {
+  const h = harness(model());
+  await h.api.generate();
+  h.api.close();
+  h.setBundle(model({ price:'9.99999' }));
+  h.api.open();
+  assert.equal(await h.api.changeLanguage('en-ko'),true);
+  await flush();
+  assert.equal(h.api.state().rendered.language,'en-ko');
+  assert.equal(h.api.state().rendered.data.live.price,'9.99999');
+});
+
+for (const phase of ['encoding', 'language change', 'native share', 'reopening during share']) {
+  test('an equation update arriving during ' + phase + ' is replayed once the dialog is ready', async () => {
+    let blockEncoding = false;
+    let finish;
+    const h = harness(model({ equationMultiple: '44.67' }), {
+      equation: SECOND + 7200,
+      schedule() { return 1; },
+      share: () => new Promise(resolve => { finish = resolve; }),
+      encode(done) {
+        if (blockEncoding) finish = done;
+        else done();
+      },
+    });
     await h.api.generate();
-    h.advance(1);
-    frame.model.live.equationMultiple=null;
-    await h.api[action]();
-    assert.equal(h.calls.encoded,2);
-    assert.equal(h.api.state().rendered.seasonTarget,null);
-    assert.equal(h.calls.downloads.length,action==='download'?1:0);
-    assert.equal(h.calls.shares.length,0);
+    const reopening = phase === 'reopening during share';
+    if (!reopening) await h.api.changeLanguage('en-ja');
+    blockEncoding = phase === 'encoding' || phase === 'language change';
+    const operation = phase === 'encoding' ? h.api.generate()
+      : phase === 'language change' ? h.api.changeLanguage('zh-en') : h.api.share();
+    await flush();
+    assert.equal(typeof finish, 'function');
+    if (reopening) h.api.close();
+    for (const [i, ratio] of ['45.02', '45.85'].entries()) {
+      h.advance(60);
+      const time = SECOND + 60 * (i + 1);
+      const next = bundle(modelAt(time), { retrieved: time });
+      next.model.live.equationMultiple = ratio;
+      next.live.meta.node_preview.source_block = 1001 + i;
+      h.receive(next);
+    }
+    if (reopening) h.api.open();
+    blockEncoding = false;
+    finish();
+    await operation;
+    await flush();
+    await flush();
+    const { rendered, busy, exportable } = h.api.state();
+    assert.equal(busy, false);
+    assert.equal(exportable, true);
+    assert.equal(rendered.language, reopening ? 'zh' : phase === 'language change' ? 'zh-en' : 'en-ja');
+    assert.equal(rendered.data.live.equationMultiple, '45.85');
+    assert.equal(rendered.bundle.live.meta.node_preview.source_block, 1002);
+    assert.equal(await h.api.download(), true);
+    assert.match(h.calls.downloads.at(-1), /-\d{2}44(?:-|\.png)/);
+    assert.equal(h.calls.shares.length, phase.includes('share') ? 1 : 0);
+  });
+}
+
+const equationFrame = (block, retrieved, ratio, retainedAt) => {
+  const data = modelAt(retrieved);
+  Object.assign(data.live, {equationMultiple:ratio, totalPower:'block-'+block});
+  const value = bundle(data, {retrieved, retainedAt, state:retainedAt == null ? 'ready' : 'retained'});
+  value.live.meta.node_preview.source_block = block;
+  value.assembled_at = retainedAt ?? retrieved;
+  return value;
+};
+
+test('a new retained receipt relabels an open report at the same block before download', async () => {
+  for (const language of ['zh', 'en-ja', 'en-ko', 'zh-en']) {
+    const h = harness(model(), {equation:SECOND+3600, schedule(){return 1;}});
+    const ready = equationFrame(1000, SECOND, '44.67');
+    h.setRawBundle(ready);
+    await h.api.generate();
+    if (language !== 'zh') await h.api.changeLanguage(language);
+    const first = h.api.state().rendered;
+    h.advance(60);
+    h.receive(equationFrame(1000, SECOND, '44.67', SECOND+60));
+    await flush();
+    const current = h.api.state().rendered;
+    assert.equal(current.data.live.retained, true, language);
+    assert.equal(current.language, language);
+    assert.notEqual(current.blob, first.blob);
+    assert.equal(current.data.live.snapshotTimeText, first.data.live.snapshotTimeText);
+    assert.equal(current.data.daily.rangeText, first.data.daily.rangeText);
+    assert.equal(current.data.live.equationMultiple, '44.67');
+    if (current.data.secondary) assert.equal(current.data.secondary.live.retained, true);
+    assert.equal(ready.state, 'ready');
+    assert.equal(await h.api.download(), true);
+    assert.equal(h.calls.downloads.length, 1);
+    assert.equal(h.calls.render.at(-1).live.retained, true);
+  }
+});
+
+test('a retained report rejects an older block even with a newer receipt, then recovers', async () => {
+  const h = harness(model(), {equation:SECOND+3600, schedule(){return 1;}});
+  h.setRawBundle(equationFrame(1001, SECOND-20, '44.67', SECOND));
+  await h.api.generate();
+  await h.api.changeVersion('B');
+  h.advance(60);
+  const older = equationFrame(1000, SECOND+60, '43.00');
+  older.live.meta.node_preview.source_block_timestamp = SECOND-80;
+  h.receive(older);
+  await flush();
+  const held = h.api.state().rendered;
+  assert.equal(held.data.live.retained, true);
+  assert.equal(held.data.live.equationMultiple, '44.67');
+  assert.equal(held.bundle.live.meta.node_preview.source_block, 1001);
+  h.advance(60);
+  h.receive(equationFrame(1002, SECOND+120, '44.81'));
+  await flush();
+  const fresh = h.api.state().rendered;
+  assert.equal(fresh.version, 'B');
+  assert.equal(fresh.data.live.retained, false);
+  assert.equal(fresh.bundle.live.meta.node_preview.source_block, 1002);
+  assert.equal(fresh.data.live.equationMultiple, '44.81');
+  assert.equal(fresh.data.live.totalPower, 'block-1002');
+  assert.equal(await h.api.download(), true);
+});
+
+test('a late same-block ready response cannot erase a newer retained receipt', async () => {
+  const h = harness(model(), {equation:SECOND+3600, schedule(){return 1;}});
+  h.setRawBundle(equationFrame(1002, SECOND-60, '44.81', SECOND));
+  await h.api.generate();
+  h.receive(equationFrame(1002, SECOND-60, '44.81'));
+  await flush();
+  assert.equal(h.api.state().rendered.data.live.retained, true);
+  h.advance(30);
+  const recovered = equationFrame(1002, SECOND+30, '44.81');
+  recovered.live.meta.node_preview.source_block_timestamp = SECOND-80;
+  h.receive(recovered);
+  await flush();
+  assert.equal(h.api.state().rendered.data.live.retained, false);
+  assert.equal(h.api.state().rendered.bundle.retrieved_at, SECOND+30);
+});
+
+test('an open live report relabels itself when offline, including at the next 08:00 close', async () => {
+  for (const remaining of [1, 281]) {
+    const start = remaining === 1 ? (Math.floor(SECOND/86400)+1)*86400-1 : SECOND;
+    for (const language of ['zh', ...PAIRS]) {
+      let tick, delay;
+      const h=harness(model(),{equation:start+1000, schedule(f, ms){tick=f;delay=ms;return 1;}});
+      h.advance(start-SECOND);
+      const ready=equationFrame(1002,start,'45.85');
+      h.setRawBundle(ready);
+      if (language === 'zh') await h.api.generate(); else await h.api.changeLanguage(language);
+      const original=h.api.state().rendered;
+      assert.equal(delay,remaining*1000);
+      h.advance(remaining);
+      tick(); await flush();
+      const retained=h.api.state().rendered;
+      assert.equal(retained.data.live.retained,true);
+      assert.equal(retained.data.live.equationMultiple,original.data.live.equationMultiple);
+      assert.equal(retained.data.daily.rangeText,original.data.daily.rangeText);
+      assert.equal(retained.data.live.snapshotTimeText,original.data.live.snapshotTimeText);
+      assert.equal(delay,(1000-remaining)*1000);
+      assert.equal(await h.api.download(),true);
+    }
   }
 });

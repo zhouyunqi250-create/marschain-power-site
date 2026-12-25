@@ -216,3 +216,67 @@ test('version A paints verified times, localized labels and a large website addr
     assert.ok(drawn.every(item => item.x >= 0 && item.x <= canvas.width / 2 && item.y >= 0 && item.y <= canvas.height / 2));
   }
 });
+
+test('bilingual posters preserve a single numeric scale and both verified time windows', () => {
+  const window = modelRuntime(), raw = fixture(), original = JSON.stringify(raw);
+  const baseline = window.MarsReportData.build(raw,{language:'en'});
+  for (const language of ['en-ja','en-ko','zh-en']) {
+    const data = window.MarsReportData.build(raw,{language});
+    const cn = language === 'zh-en', offset = cn ? 28800 : 0;
+    assert.equal(data.language,language);
+    assert.equal(data.timeZone,cn?'Asia/Shanghai':'UTC');
+    assert.equal(data.live.snapshotTimeText,at(AT,offset));
+    assert.equal(data.secondary.live.snapshotTimeText,at(AT));
+    assert.equal(data.live.holderTimeText,at(AT-20,offset));
+    assert.equal(data.live.intraday.rangeText.startsWith(at(END,offset)),true);
+    for (const key of ['totalPower','price','top100Share','top100HolderShare','triggerPrice','addresses','oneYiOutput']) {
+      assert.equal(data.live[key],baseline.live[key]);
+    }
+    for(const [index,item] of data.daily.periods.entries()){
+      assert.ok(item.rangeText.startsWith(at(END-item.days*DAY,offset)));
+      assert.ok(data.secondary.daily.periods[index].rangeText.endsWith(at(END)));
+      assert.ok(item.localState && item.localState!==item.state);
+    }
+    const corrupted=JSON.parse(original);
+    corrupted.daily_evidence.source_block=10;
+    assert.throws(()=>window.MarsReportData.build(corrupted,{language}));
+  }
+  assert.equal(JSON.stringify(raw),original);
+});
+
+test('all six pair posters draw the multiple once and avoid mislabelling retained daily figures', async () => {
+  const window = modelRuntime(), drawn=[];
+  window.MarsReportCanvas = {fillRound(){}};
+  class Art {
+    naturalWidth=4096; naturalHeight=1024;
+    set src(value){ queueMicrotask(()=>this.onload()); }
+  }
+  vm.runInNewContext(read('report_pair_canvas.js'),{window,Image:Art});
+  const ctx = new Proxy({}, {get(o,key){
+    if (key==='createLinearGradient') return ()=>({addColorStop(){}});
+    if (key==='measureText') return value=>({width:String(value).length*9});
+    if (key==='fillText') return (value,x,y,w)=>{assert.ok(w>0 && x>=0 && x<=780 && y>0);drawn.push(value)};
+    return o[key]||(()=>{});
+  }});
+  for(const language of ['en-ja','en-ko','zh-en'])for(const version of ['A','B']){
+    const render=window.MarsPairRenderers[version][language];
+    await render.prepare();
+    const canvas={getContext:()=>ctx};
+    const data=window.MarsReportData.build({...fixture(),state:'retained',retained_at:AT+DAY},{language});
+    data.live.equationMultiple='45.12';
+    drawn.length=0;
+    render.render(canvas,data);
+    const text=drawn.join('\n');
+    assert.deepEqual([canvas.width,canvas.height],version==='A'?[1560,2100]:[1200,2260]);
+    assert.equal(drawn.filter(s=>s.includes('45.12')).length,1);
+    assert.equal(drawn.filter(s=>s===data.live.totalPower).length,1);
+    assert.ok(text.includes(data.daily.rangeText)&&text.includes('UTC'));
+    assert.ok(text.includes(data.daily.periods[0].localState));
+    assert.doesNotMatch(text,/昨日|undefined|NaN/);
+    assert.equal(text.includes('北京时间'),language==='zh-en');
+    assert.equal(text.includes('Circulating supply'),version==='B');
+    data.live.equationMultiple=null;
+    drawn.length=0;render.render(canvas,data);
+    assert.doesNotMatch(drawn.join(' '),/45\.12|Equation start/);
+  }
+});
