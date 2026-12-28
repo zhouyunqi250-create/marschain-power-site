@@ -172,6 +172,7 @@ def run(root: Path, rpc_url: str, origin: str, interval: int, loop: bool, rebuil
     store = MetricStore(root / "state/preview.sqlite3", rpc_url=rpc_url, seed_dir=root / "state",
                         observation_database=collection_root / "state/preview.sqlite3",
                         enable_official_relay=production)
+    burn_rpc = RPC(rpc_url, timeout=2) if production else None
     seeds = store.bootstrap(origin=origin)
     built = False
     while True:
@@ -183,8 +184,10 @@ def run(root: Path, rpc_url: str, origin: str, interval: int, loop: bool, rebuil
             # The public report carries only its selected, verified day window.
             # It commits atomically with the matching minute data in latest.json.
             payload["share_report"] = build_share_report(
-                collection_root, payload, cache_root=root, address_samples=store.report_address_samples)
+                collection_root, payload, cache_root=root, address_samples=store.report_address_samples,
+                burn_rpc=burn_rpc)
             report["share_report_state"] = payload["share_report"]["state"]
+            report["burn_quote_available"] = "burn_quote" in payload["share_report"].get("live", {})
             report["bytes"] = len(json.dumps(payload, ensure_ascii=False).encode())
             site = root / "site"
             if not built and (rebuild or not (site / "index.html").exists()):

@@ -44,11 +44,12 @@
     const zh = language === 'zh';
     const live = data.live, daily = data.daily;
     canvas.width = WIDTH * SCALE;
-    canvas.height = HEIGHT * SCALE;
+    const gap=live.burnQuote ? 52 : 0;
+    canvas.height = (HEIGHT+gap) * SCALE;
     const ctx = canvas.getContext('2d');
     ctx.scale(SCALE, SCALE);
     ctx.fillStyle = COLOR.background;
-    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    ctx.fillRect(0, 0, WIDTH, HEIGHT+gap);
     const text = (value, x, y, width, size, color = COLOR.ink, weight = 600, align = 'left') => {
       const string = String(value ?? missing);
       do {
@@ -98,7 +99,7 @@
       text(labels.tagline, 53, 147, 505, 16, COLOR.muted, 500);
     }
 
-    panel(180, 248, COLOR.live);
+    panel(180, 248+gap, COLOR.live);
     text(live.retained ? labels.retained : labels.live, 52, 211, 385, 21, COLOR.ink, 740);
     text(zh ? `北京时间 ${live.snapshotTimeText}` : `${labels.snapshot}  ${live.snapshotTimeText} UTC`,
       728, 201, 328, 11, COLOR.muted, 550, 'right');
@@ -119,6 +120,11 @@
       line(302);
       metric(labels.top100, live.top100Share, 52, 324, 323);
       metric(labels.top100Holders, live.top100HolderShare, 393, 324, 335);
+    }
+    if(gap){
+      line(364);
+      window.MarsReportBurn.draw(ctx,live,language,font,52,364,676,gap);
+      ctx.translate(0,gap);
     }
     line(364);
     const constrained = ['price', 'highestPrice', 'triggerPrice', 'addresses'];

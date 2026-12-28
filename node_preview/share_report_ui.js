@@ -403,7 +403,8 @@
       const renderBasePoster = (selected) => {
         const base = document.createElement('canvas');
         renderer.render(base, selected.data);
-        if (base.width !== width || base.height !== height) {
+        const added = !selected.data.live.burnQuote ? 0 : pair ? Math.round(65*width/780) : classic ? 68 : 104;
+        if (base.width !== width || base.height !== height+added) {
           throw new Error('Report image size is unavailable');
         }
         if (selected.data.live.equationMultiple) {
@@ -758,10 +759,12 @@
         && (newerBlock || updated || receipt(incoming) >= receipt(prev));
       const retained = incoming.state === 'retained';
       const changedStatus = retained !== rendered.data.live.retained;
-      const event = next.data.live.equationMultiple || rendered.data.live.equationMultiple;
+      const dynamic = next.data.live.equationMultiple || rendered.data.live.equationMultiple
+        || next.data.live.burnQuote || rendered.data.live.burnQuote;
+      const quoteRecovered = next.data.live.burnQuote && !rendered.data.live.burnQuote;
       const recovered = rendered.data.live.officialRetained && !next.data.live.officialRetained;
       if (freshEnough && (close(incoming) > close(prev) || (sameDay &&
-          (changedStatus || (retained && updated) || (!retained && (recovered || (event && newerBlock && updated))))))) {
+          (changedStatus || (retained && updated) || (!retained && (recovered || quoteRecovered || (dynamic && newerBlock && updated))))))) {
         void generate({ bundle: incoming });
         return;
       }

@@ -280,3 +280,26 @@ test('all six pair posters draw the multiple once and avoid mislabelling retaine
     assert.doesNotMatch(drawn.join(' '),/45\.12|Equation start/);
   }
 });
+
+test('one MARS uses the exact contract result only with matching power, block and source', () => {
+  const w=modelRuntime(), raw=fixture(), m=raw.live.meta;
+  vm.runInNewContext(read('report_burn.js'),{window:w});
+  const hash=m.node_preview.source_block_hash='0x'+'b'.repeat(64);
+  m.emission_reference_timestamp=m.node_preview.source_block_timestamp;
+  const pool=10n**18n*123456789n, power=(BigInt(m.network_total_power)+123456787n)/123456788n;
+  const q={block:1000,block_hash:hash,total:m.network_total_power,power:String(power),pool_wei:String(pool),paused:false};
+  for (const language of ['zh','en','ja','ko','zh-en','en-ja','en-ko']) {
+    const build=()=>w.MarsReportData.build(raw,{language}).live.burnQuote;
+    raw.live.burn_quote=q;
+    assert.equal(build().amount,q.power);
+    for(const bad of [{block:1001},{total:'1000'},{block_hash:'0x'+'c'.repeat(64)},{power:'1'},{paused:0},{pool_wei:'1'}]){
+      raw.live.burn_quote={...q,...bad};
+      assert.equal(build(),null);
+    }
+    raw.live.burn_quote=q;
+    m.preview_metric_sources.emission.source='other';assert.equal(build(),null);
+    m.preview_metric_sources.emission.source='node';
+  }
+  assert.equal(w.MarsReportBurn.format('2282549','zh'),'228.25万');
+  assert.equal(w.MarsReportBurn.format('2282550','zh'),'228.26万');
+});

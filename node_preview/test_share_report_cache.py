@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from node_preview import share_report as report
+from node_preview.report_burn import read_quote, validate_quote
 from node_preview.emission import MODEL_VERSION, block_reward_wei
 from node_preview.holder_ranking import SYSTEM_ADDRESS
 from node_preview.metrics import MetricStore
@@ -116,6 +117,55 @@ class ReportCacheTests(unittest.TestCase):
     def rewrite_cache(self, bundle):
         self.cache.write_bytes(report._canonical({"schema": 1,
             "sha256": hashlib.sha256(report._canonical(bundle)).hexdigest(), "bundle": bundle}))
+
+    def test_ordinary_burn_fixed_block_quote_and_recovery(self):
+        def word(n):
+            return "0x" + format(n, "064x")
+        rpc = Mock()
+        node = self.payload["meta"]["node_preview"]
+        block = dict(number=hex(10000), timestamp=hex(NOW - 30), hash=HASH, parentHash=HASH, transactions=[])
+        results = [hex(890), block, word(100000), word(188), word(75),
+                   word(1)+word(2026)[2:]+word(40)[2:], word(0), word(1)]
+        rpc.batch.return_value = results
+        initial = report.build_share_report(self.root, self.payload, burn_rpc=rpc)
+        q = initial["live"]["burn_quote"]
+        self.assertTrue(q["paused"])
+        self.assertEqual(q["power"], "1")
+        self.assertEqual(q["block_hash"], HASH)
+        self.assertEqual(rpc.batch.call_args.args[0][-1][1][0]["data"], "0xe2475cda"+format(10**18, "064x"))
+        self.assertTrue(all(call[1][-1] == hex(10000) for call in rpc.batch.call_args.args[0][2:]))
+        rpc.batch.side_effect = TimeoutError()
+        same = report.build_share_report(self.root, self.payload, burn_rpc=rpc)
+        self.assertEqual(same["live"]["burn_quote"], q)
+        self.assertRetained(self.build(self.stale(), now=NOW+60), initial, NOW+60)
+        node["source_block_hash"] = "0x"+"b"*64
+        with patch.object(report.time, "time", return_value=NOW+61):
+            newer = report.build_share_report(self.root, self.payload, burn_rpc=rpc)
+        self.assertEqual(newer["state"], "ready")
+        self.assertNotIn("burn_quote", newer["live"])
+
+    def test_ordinary_burn_halving_and_bad_provenance(self):
+        def word(n):
+            return "0x" + format(n, "064x")
+        rpc = Mock()
+        h, total = 8760975, 62870877359833440
+        block = dict(number=hex(h), timestamp=hex(NOW-30), hash=HASH, parentHash=HASH, transactions=[])
+        meta = dict(network_total_power=str(total), node_preview=dict(source_block=h, source_block_hash=HASH,
+                    source_block_timestamp=NOW-30))
+        results = [hex(890), block, word(total), word(188), word(75), word(0)+word(2026)[2:]+word(40)[2:],
+                   word(0), word(2282626)]
+        rpc.batch.return_value = results
+        q = read_quote(rpc, meta)
+        self.assertFalse(q["paused"])
+        for bad in [dict(block=h+1),dict(power="1997600"),dict(total=str(total+1)),dict(paused=1),
+                    dict(extra=1),dict(pool_wei="0")]:
+            with self.assertRaises(ValueError):
+                validate_quote({**q, **bad}, meta)
+        for i, bad in [(0, "0x1"),(1, dict(block, hash="0x"+"b"*64)),(2,word(total+1)),
+                       (3,word(0)),(6,word(2)),(7,word(1997600))]:
+            rpc.batch.return_value = [bad if j==i else value for j,value in enumerate(results)]
+            with self.assertRaises(ValueError):
+                read_quote(rpc,meta)
 
     def test_complete_saved_and_failure_preserves_the_entire_original(self):
         first = self.build()

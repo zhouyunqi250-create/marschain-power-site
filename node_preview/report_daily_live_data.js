@@ -305,6 +305,9 @@
       snapshotUtcText: snapshotReady ? atTime(snapshotTime, 0) : MISSING,
       blockText: liveReady ? liveBlock.toLocaleString(locale) : MISSING,
       totalPower: compactInteger(powerValue),
+      burnQuote: snapshotReady && modelOkay && nodeOkay(lm, 'emission', liveBlock)
+        && stamp(lm.emission_reference_timestamp)===liveTime
+        ? window.MarsReportBurn?.read(bundle.live.burn_quote,liveBlock,liveNode.source_block_hash,powerValue) : null,
       equationMultiple: snapshotReady ? window.MarsReportEquation?.multiple(powerValue,liveTime,liveBlock,bundle.equationEnd) : null,
       perCoin: perCoinOkay ? compactNumber(required) : MISSING,
       oneYiOutput: perCoinOkay ? `${compactNumber(100000000 / required)}${choose('枚/日', ' MARS/day')}` : MISSING,

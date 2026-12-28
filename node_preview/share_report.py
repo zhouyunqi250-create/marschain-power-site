@@ -19,6 +19,8 @@ import tempfile
 import time
 from typing import Callable, Iterator
 
+from node_preview.chain import ChainError, RPC
+from node_preview.report_burn import read_quote, validate_quote
 from node_preview.christmas import TARGET_TIMESTAMP, christmas_forecast, oracle_burn_forecast
 from node_preview.holder_ranking import validate_public_snapshot
 from node_preview.official_homepage import DAILY_CANDLE_BASIS
@@ -366,7 +368,7 @@ def _select_official_fields(live: dict, cached: dict | None, retrieved: int) -> 
 
 
 def _complete_live(live: dict, retrieved: int, *, allow_stale_official: bool = False) -> dict:
-    live = _keys(live, {"meta", "rows", "holders_summary"})
+    live = _keys(live, {"meta", "rows", "holders_summary", "burn_quote"})
     meta = _keys(live.get("meta"), set(LIVE_FIELDS) | {"node_preview", "preview_metric_sources"})
     _scalar_keys({key: value for key, value in meta.items() if key in LIVE_FIELDS}, LIVE_FIELDS)
     node = _scalar_keys(meta.get("node_preview"), NODE_FIELDS)
@@ -377,6 +379,8 @@ def _complete_live(live: dict, retrieved: int, *, allow_stale_official: bool = F
             or not retrieved - 300 <= node_time <= retrieved + 60
             or not node_time <= generated <= retrieved + 60):
         raise ValueError("Live report fixed block is invalid or delayed")
+    if "burn_quote" in live:
+        validate_quote(live["burn_quote"], meta)
     sources = _keys(meta.get("preview_metric_sources"), SOURCE_KEYS)
     for source in sources.values():
         _scalar_keys(source, SOURCE_FIELDS)
@@ -726,7 +730,8 @@ def _merge_current_period_address_fields(daily: dict, evidence: dict, payload: d
 
 
 def build_share_report(root: Path, payload: dict, *, cache_root: Path | None = None,
-                       address_samples: Callable[[int], dict | None] | None = None) -> dict:
+                       address_samples: Callable[[int], dict | None] | None = None,
+                       burn_rpc: RPC | None = None) -> dict:
     """Combine the newest usable live snapshot and verified daily archive."""
     waiting = {"schema": 1, "state": "waiting_for_settlement"}
     now = int(time.time())
@@ -743,7 +748,19 @@ def build_share_report(root: Path, payload: dict, *, cache_root: Path | None = N
         if "holders_summary" not in live:
             raise ValueError("Report holder aggregate is unavailable")
         _select_official_fields(live, cached, now)
-        live_choices.append((live, _complete_live(live, now, allow_stale_official=True), now, "ready"))
+        node = _complete_live(live, now, allow_stale_official=True)
+        if burn_rpc is not None:
+            # Protect all other report fields if this optional contract call fails.
+            # A cached quote must never be attached to a different snapshot.
+            try:
+                live["burn_quote"] = read_quote(burn_rpc, live["meta"])
+            except (ChainError, OSError, TypeError, KeyError, ValueError, ArithmeticError):
+                previous = cached["live"].get("burn_quote") if cached is not None else None
+                if (previous and previous["block"] == node["source_block"]
+                        and previous["block_hash"] == node["source_block_hash"]
+                        and previous["total"] == str(live["meta"]["network_total_power"])):
+                    live["burn_quote"] = previous
+        live_choices.append((live, node, now, "ready"))
     except Exception:
         pass
     if cached is not None:

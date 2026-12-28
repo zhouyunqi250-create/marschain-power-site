@@ -149,7 +149,7 @@ const harness = (data, options = {}) => {
         calls.renderLanguages.push(language);
         calls.renderVersions.push(version);
         staged.width = width;
-        staged.height = height;
+        staged.height = height + (!value.live.burnQuote ? 0 : pair ? Math.round(65*width/780) : version === "A" ? 104 : 68);
       },
     }];
   }));
@@ -1194,4 +1194,20 @@ test('an open live report relabels itself when offline, including at the next 08
       assert.equal(await h.api.download(),true);
     }
   }
+});
+
+test('ordinary burn updates outside the Equation, including recovery on the same block', async () => {
+  const h=harness(model(), {schedule(){return 1;}});
+  await h.api.generate();
+  const next=equationFrame(1000,SECOND,null);
+  next.model.live.burnQuote={amount:'2282626',paused:false};
+  h.receive(next); await flush();
+  assert.equal(h.api.state().rendered.data.live.burnQuote.amount,'2282626');
+  h.advance(60);
+  const updated=equationFrame(1001,SECOND+60,null);
+  updated.model.live.burnQuote={amount:'2282670',paused:false};
+  h.receive(updated); await flush();
+  assert.equal(h.api.state().rendered.data.live.burnQuote.amount,'2282670');
+  h.receive(next); await flush();
+  assert.equal(h.api.state().rendered.data.live.burnQuote.amount,'2282670');
 });

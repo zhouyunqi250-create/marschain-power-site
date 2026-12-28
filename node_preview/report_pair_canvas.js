@@ -44,11 +44,12 @@
     function render(canvas,data) {
       if (!image || data.language !== language) throw new Error('Report language or image is unavailable');
       const {live,daily,secondary} = data;
-      canvas.width = width; canvas.height = height;
+      const gap=live.burnQuote?65:0;
+      canvas.width = width; canvas.height = height + Math.round(gap*width/780);
       const c = canvas.getContext('2d'), k = width/780;
       c.scale(k,k);
       const C = colors;
-      c.fillStyle = C.bg; c.fillRect(0,0,780,height/k);
+      c.fillStyle = C.bg; c.fillRect(0,0,780,canvas.height/k);
       function text(value,x,y,w,size,color=C.white,bold=500,align='left') {
         c.font = bold+' '+size+'px "Helvetica Neue",Arial,'+family+',sans-serif';
         const str = String(value ?? '—');
@@ -97,7 +98,7 @@
       text(a.title,50,110,445,cn?56:54,C.white,750);
       text(b.title,53,144,400,cn?22:23,C.mint,600);
       const liveTimes = cn ? ['北京时间  '+live.snapshotTimeText,'UTC  '+live.snapshotUtcText] : [live.snapshotTimeText+'  UTC'];
-      section(180,detail?537:306,C.live,live.retained?'retained':'live',liveTimes);
+      section(180,(detail?537:306)+gap,C.live,live.retained?'retained':'live',liveTimes);
       const extra = detail ? 14 : 0, shift = live.equationMultiple?0:20;
       text(a.totalPower+'   /   '+b.totalPower,54,262+extra+shift,387,detail?17:16,C.light,550);
       text(live.totalPower,52,319+extra+shift,393,detail?56:51,C.white,750);
@@ -110,6 +111,11 @@
       rule(250,463,463,detail?403:373);
       metric('top100',live.top100Share,484,254+extra*.3,242,detail?28:23);
       metric('top100Holders',live.top100HolderShare,484,322+extra*1.6,242,detail?28:23);
+      if(gap){
+        rule(detail?417:385);
+        window.MarsReportBurn.draw(c,live,language,family+', sans-serif',54,detail?417:385,672,gap);
+        c.translate(0,gap);
+      }
       rule(detail?417:385);
       if (detail) {
         metric('perCoin',live.perCoin,54,444,310,29);
